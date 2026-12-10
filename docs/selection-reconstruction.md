@@ -157,7 +157,7 @@ Handle reservation runs the codec census directly; it covers Spline, Ray and
 XLine like the other handle-free geometries. Raw backing, common attachments,
 dangling references, other carriers and allocation floors remain subject to it.
 
-The compact physical gallery exercises all ten root kinds plus a fit-only
+The compact physical gallery exercises the supported root kinds plus a fit-only
 Spline in ModelSpace, two layouts and Inner nested in Outer. Both current outer
 INSERT transforms survive moving/rotating one between capture and restoration.
 Sparse SortEnts insertion is checked after DWG/DXF reopening. DWG retains the
@@ -165,3 +165,28 @@ fit-only representation; DXF may add derived control data to a fit-only spline.
 The tests check the original fit points independently. Combined control/fit and
 nondefault Spline metadata have typed-storage evidence, not a claim of exact
 preservation of every field by every physical writer.
+
+## Classic 2D POLYLINE reconstruction
+
+For each applied Polyline2D reserve one parent, one handle per vertex and one
+SEQEND in the same checked allocation batch as resources/order scaffolding.
+Only the parent enters the owner and draw order. Blocked roots allocate no
+children; any construction error leaves the input Document unchanged.
+
+Identity preserves numeric bits. WCS Translate maps the displacement to OCS,
+adds X/Y to vertex X/Y and Z to parent elevation; child Z remains zero.
+No fitted geometry or arbitrary rotation/scale reconstruction is introduced.
+Normal must be finite/nonzero, geometry finite, widths nonnegative and at least
+two vertices present. Physical CAD writer restrictions are assessed separately.
+
+
+### Physical classic-polyline representation
+
+On the reviewed codec, DWG keeps ordinary classic POLYLINE and its owned child
+records. The modern DXF writer deliberately emits this family as LWPOLYLINE,
+retaining ordered vertex IDs and expanding zero vertex widths from parent
+width defaults. Selection does not override this codec policy. Direct and
+selection-storage/reconstruction readback are compared in the owner gallery;
+classic source form is retained in V5, but is not promised in modern DXF.
+The gallery covers ModelSpace, two PaperSpace layouts and a nested Inner/Outer
+definition, including a current occurrence moved +8X and rotated 30 degrees.

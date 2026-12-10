@@ -19,6 +19,7 @@ pub(super) enum Version {
     V2 = 2,
     V3 = 3,
     V4 = 4,
+    V5 = 5,
 }
 
 impl Version {
@@ -56,6 +57,7 @@ pub(super) fn body(bytes: &[u8]) -> Result<(Version, &[u8])> {
         [0, 2] => Version::V2,
         [0, 3] => Version::V3,
         [0, 4] => Version::V4,
+        [0, 5] => Version::V5,
         _ => {
             return Err(error(
                 Kind::UnsupportedVersion,
@@ -104,7 +106,7 @@ fn preflight(body: &[u8], version: Version) -> Result<()> {
         input: body,
         pos: 0,
         remaining_values: VALUE_LIMIT,
-        floats: version == Version::V4,
+        floats: version >= Version::V4,
     };
     scan.value(0, false)?;
     if scan.pos != body.len() {

@@ -1,7 +1,13 @@
 use super::super::model::{self, ModelBorrow};
 use super::*;
 
-const SCHEMA: &str = "acadrust-leaf-1";
+fn schema(version: frame::Version) -> &'static str {
+    if version == frame::Version::V5 {
+        "acadrust-polyline2d-1"
+    } else {
+        "acadrust-leaf-1"
+    }
+}
 named_map!(PointDisplay {
     mode: i16,
     size: f64
@@ -62,7 +68,8 @@ fn model_pointer(tokens: &[PathToken], body: &SelectionV4) -> Option<String> {
                 if variant_seen {
                     break;
                 } // Closest known node for an unsupported nested carrier.
-                let Some(tag) = model.and_then(super::super::super::entity_policy::leaf_tag) else {
+                let Some(tag) = model.and_then(super::super::super::entity_policy::model_tag)
+                else {
                     break;
                 };
                 parts.push(tag.into());
@@ -78,7 +85,7 @@ fn model_pointer(tokens: &[PathToken], body: &SelectionV4) -> Option<String> {
     )
 }
 
-pub(super) fn read(body: &[u8]) -> Result<DocumentSelection> {
+pub(super) fn read(body: &[u8], version: frame::Version) -> Result<DocumentSelection> {
     let mut ignored = None;
     let mut d = rmp_serde::Deserializer::new(body);
     let w: SelectionV4 = serde_ignored::deserialize(super::super::strict::Strict(&mut d), |path| {
@@ -95,7 +102,7 @@ pub(super) fn read(body: &[u8]) -> Result<DocumentSelection> {
         e.path = model_pointer(&tokens, &w);
         return Err(e);
     }
-    if w.model_schema != SCHEMA {
+    if w.model_schema != schema(version) {
         return Err(error(Kind::UnsupportedVersion, "unsupported model schema"));
     }
     let point = w.context.point_display.map(|p| SelectionPointDisplay {
@@ -144,13 +151,13 @@ struct SelectionBorrow<'a> {
     report: Vec<Evidence>,
     context: ContextV4,
 }
-pub(super) fn write(s: &DocumentSelection) -> Result<Vec<u8>> {
+pub(super) fn write(s: &DocumentSelection, version: frame::Version) -> Result<Vec<u8>> {
     let mut p = Projection {
         array_items: frame::VALUE_LIMIT,
         string_bytes: frame::BODY_LIMIT,
     };
     let w = SelectionBorrow {
-        model_schema: SCHEMA,
+        model_schema: schema(version),
         namespace: p.text(&s.namespace)?,
         roots: p.list(&s.roots, |_, k| Ok((*k).into()))?,
         records: p.list(&s.records, |p, r| {
@@ -189,7 +196,7 @@ pub(super) fn write(s: &DocumentSelection) -> Result<Vec<u8>> {
         },
     };
     model::measure(&w)?;
-    let mut out = frame::BoundedFrame::new(frame::Version::V4);
+    let mut out = frame::BoundedFrame::new(version);
     if let Err(e) = w.serialize(&mut rmp_serde::Serializer::new(&mut out).with_struct_map()) {
         return Err(error(
             if out.exceeded {

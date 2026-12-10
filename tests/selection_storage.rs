@@ -29,7 +29,7 @@ fn replace(body: &[u8], before: &[u8], after: &[u8]) -> Vec<u8> {
 fn rejects_wrong_magic_version_kind_before_body() {
     for (index, value, kind) in [
         (0, 0, Kind::InvalidEnvelope),
-        (9, 5, Kind::UnsupportedVersion),
+        (9, 6, Kind::UnsupportedVersion),
         (10, 2, Kind::UnsupportedKind),
     ] {
         let mut data = frame(&[0xc1]);

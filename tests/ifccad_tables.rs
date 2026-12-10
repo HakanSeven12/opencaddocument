@@ -501,9 +501,10 @@ fn grouped_gallery_reopens_through_ifcx_cbor_and_all_three_ac1032_writers() {
     template.common.owner_handle = style.handle;
     template.table_style_handle = Some(style.handle);
     style.modern_cell_style_handle = template.common.handle;
-    document
-        .objects
-        .insert(template.common.handle, ObjectType::TableTemplate(Box::new(template)));
+    document.objects.insert(
+        template.common.handle,
+        ObjectType::TableTemplate(Box::new(template)),
+    );
     if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&styles) {
         dictionary.insert(&style.name, style.handle);
     }

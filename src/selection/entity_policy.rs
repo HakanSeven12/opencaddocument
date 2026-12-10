@@ -10,14 +10,15 @@ pub(super) fn common(payload: &super::SelectionPayload) -> Option<&crate::entiti
 }
 
 /// Explicit family boundary. New codec variants are never implicitly captured.
-pub(super) fn is_leaf(entity: &EntityType) -> bool {
-    leaf_tag(entity).is_some()
+pub(super) fn is_typed_root(entity: &EntityType) -> bool {
+    model_tag(entity).is_some()
 }
 
-/// Provider Serde variant identity for the closed V4 retained surface.
-pub(super) fn leaf_tag(entity: &EntityType) -> Option<&'static str> {
+/// Provider Serde tags; wire versions select their own closed family boundary.
+pub(super) fn model_tag(entity: &EntityType) -> Option<&'static str> {
     Some(match entity {
         EntityType::Point(_) => "Point",
+        EntityType::Polyline2D(_) => "Polyline2D",
         EntityType::Circle(_) => "Circle",
         EntityType::Arc(_) => "Arc",
         EntityType::Ellipse(_) => "Ellipse",
@@ -135,11 +136,17 @@ fn valid_leaf(e: &EntityType) -> bool {
         _ => false,
     }
 }
-/// Preserve identity values; only Translate delegates to the codec's WCS/OCS rules.
+/// Preserve identity values; composite roots have an explicit OCS translation policy.
 pub(super) fn prepare_leaf(
     source: &EntityType,
     placement: super::SelectionPlacement,
 ) -> Result<EntityType, &'static str> {
+    if let EntityType::Polyline2D(value) = source {
+        if !retained_common(&value.common) {
+            return Err("invalid POLYLINE attachment");
+        }
+        return super::polyline2d::prepare(value, placement).map(EntityType::Polyline2D);
+    }
     if !valid_leaf(source) || !retained_common(source.common()) {
         return Err("invalid leaf geometry or attachment");
     }

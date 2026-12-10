@@ -511,7 +511,9 @@ fn missing_style_dependency_is_diagnosed_and_retained() {
         &reopened.document().preservation.as_ref().unwrap().records[1],
         record
     );
-    let (_, context) = Ifccad.import_ifccad_preserving(reopened.document()).unwrap();
+    let (_, context) = Ifccad
+        .import_ifccad_preserving(reopened.document())
+        .unwrap();
     assert_eq!(context.blocked_entities().next().unwrap().0, opaque_id);
 }
 
@@ -955,7 +957,9 @@ fn blocked_mline_survives_live_edit_and_delete() {
             .iter()
             .all(|pattern| pattern.id != missing));
         assert!(saved.id_counters.next_line_pattern_id > missing.0);
-        let (reopened, context) = Ifccad.import_ifccad_preserving(cbor_read.document()).unwrap();
+        let (reopened, context) = Ifccad
+            .import_ifccad_preserving(cbor_read.document())
+            .unwrap();
         assert_eq!(context.blocked_entities().count(), 1);
         let native = reopened.entity_handles[&drawing.model.entities[2].id()];
         assert!(

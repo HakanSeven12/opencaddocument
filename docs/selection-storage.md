@@ -48,7 +48,7 @@ SortEnts order requires a check against the current target document.
 | Offset | Size | Value |
 | --- | ---: | --- |
 | 0 | 8 | ASCII `OCADSEL` followed by byte `00` |
-| 8 | 2 | Big-endian unsigned version, `0001`, `0002`, `0003` or `0004` |
+| 8 | 2 | Big-endian unsigned version, `0001`, `0002`, `0003`, `0004` or `0005` |
 | 10 | 1 | Selection kind, `01` |
 | 11 | 4 | Big-endian unsigned body length |
 | 15 | Body length | Exactly one MessagePack body |
@@ -85,7 +85,7 @@ Unsigned and signed integer types have their usual bit-width bounds. A handle
 `index32` use unsigned 32-bit integers. A count above that range cannot be
 encoded. `char32` is a Unicode scalar encoded as an unsigned 32-bit integer.
 Use string, boolean and nil markers for their respective types. Binary,
-extension and physical float markers are rejected in V1–V3. V4 admits float64
+extension and physical float markers are rejected in V1Ã¢â‚¬â€œV3. V4 admits float64
 only; float32, binary and extension markers remain rejected.
 
 | Type | Fields in writer order |
@@ -199,7 +199,7 @@ canonical representation. Independent V1 fixtures and their source generator liv
 
 ## V4 common-only leaf model
 
-A selection containing an Entity payload uses V4, independently of its owners.
+A selection containing the common-only Entity payloads below uses V4, independently of its owners.
 Legacy-only selections still choose V1 (ModelSpace), V2 (PaperSpace) or V3
 (local definitions); their field layouts and byte fixtures are unchanged.
 
@@ -235,3 +235,18 @@ An f64 field requires a float64 marker, even when an integer value could be
 represented exactly. This also applies to Point display size; integer handles,
 flags and legacy bits64 fields keep their integer representation. A shared
 Serde adapter enforces these rules without an intermediate geometry tree.
+
+## V5 classic Polyline2D model
+
+A selection containing Polyline2D uses frame V5 and model schema
+`acadrust-polyline2d-1`. The body grammar, binary64 model transport, point
+context and strict resource budgets are shared with V4. V5 admits the ordinary
+classic Polyline2D carrier in addition to the V4 families and legacy payloads;
+V4 remains closed and rejects Polyline2D. Old-only writers keep V1â€“V4.
+
+The parent and all Vertex2D fields use the existing named typed model.
+Nonzero owned VERTEX/SEQEND handles may not alias each other, roots, resources
+or contextual owners. Integer vertex IDs are i32 values, not handles. Source
+null vertex handles and absent SEQEND remain valid stored values; reconstruction
+allocates all new owned identities. Unsupported fit/mesh/child details and common
+attachments fail validation. Geometry admission remains reconstruction's task.

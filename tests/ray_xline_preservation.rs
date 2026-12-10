@@ -195,7 +195,8 @@ fn two_cycles_keep_blocked_roots_in_each_owner() {
             pattern.id = IfccadLinePatternId(250);
             pattern.name = "Returned pattern".into();
             repaired.line_patterns.push(pattern);
-            let (available, available_context) = Ifccad.import_ifccad_preserving(&repaired).unwrap();
+            let (available, available_context) =
+                Ifccad.import_ifccad_preserving(&repaired).unwrap();
             assert!(available.entity_handles.contains_key(&b.id));
             assert_eq!(available_context.blocked_entities().count(), 0);
             for cycle in 0..2 {

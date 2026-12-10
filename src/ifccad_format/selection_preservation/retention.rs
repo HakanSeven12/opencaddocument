@@ -196,9 +196,11 @@ impl IfccadRoundtripContext {
             let (Some(clip), Some(handle)) = (clip, handles.get(&entity.id)) else {
                 continue;
             };
-            if let Some(snapshot) =
-                crate::ifccad_format::instance_clip::Snapshot::capture(document, *handle, clip.clone())?
-            {
+            if let Some(snapshot) = crate::ifccad_format::instance_clip::Snapshot::capture(
+                document,
+                *handle,
+                clip.clone(),
+            )? {
                 self.instance_clips.insert(*handle, snapshot);
             }
         }
@@ -309,7 +311,9 @@ impl IfccadRoundtripContext {
         }
     }
 
-    pub(in crate::ifccad_format) fn file_source_state(&self) -> &crate::ifccad_format::file_sources::State {
+    pub(in crate::ifccad_format) fn file_source_state(
+        &self,
+    ) -> &crate::ifccad_format::file_sources::State {
         &self.file_sources
     }
 
@@ -417,7 +421,10 @@ impl IfccadRoundtripContext {
         self.blocks.get(&handle).copied()
     }
 
-    pub(in crate::ifccad_format) fn pattern_id(&self, handle: Handle) -> Option<IfccadLinePatternId> {
+    pub(in crate::ifccad_format) fn pattern_id(
+        &self,
+        handle: Handle,
+    ) -> Option<IfccadLinePatternId> {
         self.patterns.get(&handle).copied()
     }
 
@@ -436,7 +443,11 @@ impl IfccadRoundtripContext {
             .expect("finite set of package names")
     }
 
-    pub(in crate::ifccad_format) fn remember_resources(&mut self, document: &Document, names: &Names) {
+    pub(in crate::ifccad_format) fn remember_resources(
+        &mut self,
+        document: &Document,
+        names: &Names,
+    ) {
         self.layers.extend(
             names
                 .layer_handles

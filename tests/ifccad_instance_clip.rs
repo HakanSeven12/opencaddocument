@@ -145,7 +145,8 @@ fn frame_policy_maps_to_cad_header() {
     let imported = Ifccad.import_ifccad(&native).unwrap();
     assert_eq!(imported.document.header.xclip_frame, 0);
     assert_eq!(
-        Ifccad.export_ifccad(&imported.document)
+        Ifccad
+            .export_ifccad(&imported.document)
             .unwrap()
             .drawing
             .instance_clip_frame,

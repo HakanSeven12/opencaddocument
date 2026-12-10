@@ -121,7 +121,7 @@ impl NameInventory {
             if let EntityType::MLine(v) = entity {
                 mark(Object, &v.style_name);
             }
-            complete &= (super::super::entity_policy::is_leaf(entity)
+            complete &= (super::super::entity_policy::is_typed_root(entity)
                 || matches!(
                     entity,
                     EntityType::Line(_)

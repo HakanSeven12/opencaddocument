@@ -165,6 +165,7 @@ pub(super) fn selection(s: &DocumentSelection, version: frame::Version) -> Resul
     }
     let mut records = BTreeMap::new();
     let mut identities = BTreeSet::new();
+    let mut owned_identities = BTreeSet::new();
     let mut style_dictionary = None;
     for (i, r) in s.records.iter().enumerate() {
         if r.key.handle.is_null()
@@ -177,8 +178,10 @@ pub(super) fn selection(s: &DocumentSelection, version: frame::Version) -> Resul
             ));
         }
         if let SelectionPayload::Entity(e) = &r.payload {
-            if version != frame::Version::V4
-                || !super::super::entity_policy::is_leaf(e)
+            if version < frame::Version::V4
+                || (version == frame::Version::V4
+                    && matches!(e.as_ref(), crate::EntityType::Polyline2D(_)))
+                || !super::super::entity_policy::is_typed_root(e)
                 || !super::super::entity_policy::retained_common(e.common())
             {
                 return Err(at(
@@ -187,6 +190,19 @@ pub(super) fn selection(s: &DocumentSelection, version: frame::Version) -> Resul
                 ));
             }
             super::super::field_coverage::check(e);
+            if let crate::EntityType::Polyline2D(value) = e.as_ref() {
+                super::super::polyline2d::validate_source_shape(value)
+                    .map_err(|m| at(format!("/records/{i}/payload"), m))?;
+                for h in super::super::polyline2d::owned_handles(value) {
+                    owned_identities.insert(h);
+                    if !identities.insert(h) {
+                        return Err(at(
+                            format!("/records/{i}/payload"),
+                            "duplicate owned POLYLINE identity",
+                        ));
+                    }
+                }
+            }
         }
         records.insert(r.key, &r.payload);
         if let SelectionPayload::MLineStyle(v) = &r.payload {
@@ -240,6 +256,12 @@ pub(super) fn selection(s: &DocumentSelection, version: frame::Version) -> Resul
             return Err(fail("duplicate source slot"));
         }
         *slot_counts.entry(req.source).or_insert(0) += 1;
+        if req
+            .source_handle
+            .is_some_and(|h| owned_identities.contains(&h))
+        {
+            return Err(fail("resource endpoint aliases an owned POLYLINE record"));
+        }
         let kind = resource_kind(payload, req).map_err(fail)?;
         if let RequirementDisposition::Included(k) | RequirementDisposition::External(k) =
             req.disposition

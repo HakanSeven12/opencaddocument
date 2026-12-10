@@ -1,4 +1,4 @@
-//! Direct model transport and one shared budget for the complete V4 body.
+//! Direct model transport and one shared budget for the complete typed V4/V5 body.
 use super::{error, frame, Result, SelectionStorageError, SelectionStorageErrorKind as Kind};
 use crate::EntityType;
 use serde::{ser, Deserialize, Serialize, Serializer};

@@ -1,5 +1,6 @@
 use super::*;
 use crate::tables::TableEntry;
+use crate::EntityType;
 use crate::{
     SemanticEntityV1, SemanticNodeV1, SemanticPartV1, SemanticReferenceV1,
     SemanticRelationshipKindV1, SemanticTableRecordV1,
@@ -51,6 +52,11 @@ impl SourceIndex {
                     SemanticEntityV1::Unsupported { common, .. } => common.handle,
                 };
                 *index.counts.entry(h).or_default() += 1;
+                if let SemanticEntityV1::Typed(EntityType::Polyline2D(value)) = entity {
+                    for child in super::polyline2d::owned_handles(value) {
+                        *index.counts.entry(child).or_default() += 1;
+                    }
+                }
             }
             SemanticPartV1::TableRecord(t) => {
                 *index.counts.entry(table_handle(t)).or_default() += 1;
@@ -227,7 +233,7 @@ pub(super) fn describe_payload(
     payload: &SelectionPayload,
 ) -> Result<Vec<ReferenceSpec>, SelectionError> {
     if let SelectionPayload::Entity(entity) = payload {
-        if !super::entity_policy::is_leaf(entity) {
+        if !super::entity_policy::is_typed_root(entity) {
             return Err(SelectionError {
                 kind: SelectionErrorKind::UnsupportedContent,
                 source: Some(key),

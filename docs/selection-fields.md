@@ -1,6 +1,6 @@
 # Selection capture field audit
 
-This is the capture boundary against acadrust revision `c978b989a9f218e281cf923ce1d2668ee4640bd7`. Exhaustive
+This is the capture boundary against acadrust revision `5dc5c6c06044574681f76afb4304b209883e667b`. Exhaustive
 struct patterns in capture code force review when supported carriers acquire
 new fields. These classifications concern owned capture, not a durable byte
 layout or a promise to insert arbitrary values into another drawing. See
@@ -74,3 +74,14 @@ The common-only field guards also destructure Vector2/Vector3 and exhaustively
 match Color, LineWeight and Transparency. These guards classify fields; geometry
 serialization delegates directly to the existing provider model. The dependency
 description is shared by capture, durable validation and resource binding.
+
+## Classic Polyline2D composite
+
+All parent fields are classified: common, flags, smooth_surface, start_width,
+end_width, thickness, elevation, normal, vertices and seqend_handle. All child
+fields are classified: location, flags, start_width, end_width, bulge,
+curve_tangent, id and handle. Source vertex handles and SEQEND are owned record
+identities, not arbitrary dependencies. Null/absent constructor values survive
+storage. Nonzero aliases and selected child side-map attachments are refused.
+Destination allocation replaces every owned CAD identity, including constructor
+nulls, while retaining integer vertex IDs. Parent common exclusions still apply.

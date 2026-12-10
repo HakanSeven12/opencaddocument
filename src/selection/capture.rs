@@ -575,7 +575,21 @@ impl Capture<'_> {
                         self.common(k, had_raw_record, &mut mline.common)?;
                         SelectionPayload::MLine(Box::new(mline))
                     }
-                    entity if super::entity_policy::is_leaf(entity) => {
+                    entity if super::entity_policy::is_typed_root(entity) => {
+                        if let EntityType::Polyline2D(value) = entity {
+                            super::polyline2d::validate_source_shape(value).map_err(|message| {
+                                error(
+                                    SelectionErrorKind::UnsupportedContent,
+                                    Some(k),
+                                    None,
+                                    message,
+                                )
+                            })?;
+                            for handle in super::polyline2d::owned_handles(value) {
+                                self.index
+                                    .audit(self.doc, key(SelectionRecordKind::Entity, handle))?;
+                            }
+                        }
                         super::field_coverage::check(entity);
                         let had_raw_record = entity.common().raw_record.is_some();
                         let mut entity = entity.clone();

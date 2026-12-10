@@ -166,9 +166,10 @@ pub(super) fn import_styles(
             template.common.owner_handle = style.handle;
             template.table_style_handle = Some(style.handle);
             style.modern_cell_style_handle = template.common.handle;
-            document
-                .objects
-                .insert(template.common.handle, ObjectType::TableTemplate(Box::new(template)));
+            document.objects.insert(
+                template.common.handle,
+                ObjectType::TableTemplate(Box::new(template)),
+            );
         }
         let handle = style.handle;
         if let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&dictionary) {

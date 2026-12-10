@@ -81,6 +81,9 @@ pub(crate) fn encode_versioned(selection: &DocumentSelection) -> Result<(u16, Ve
     {
         version = frame::Version::V4;
     }
+    if selection.records().iter().any(|r| matches!(&r.payload, super::SelectionPayload::Entity(e) if matches!(e.as_ref(), crate::EntityType::Polyline2D(_)))) {
+        version = frame::Version::V5;
+    }
     validate::selection(selection, version)?;
     Ok((version as u16, wire::write(selection, version)?))
 }

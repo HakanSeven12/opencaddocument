@@ -78,7 +78,10 @@ fn plot_intent_survives_dxf_and_dwg_with_external_tables() {
         for codec in [&Dxf as &dyn Format, &Dwg] {
             let (bytes, _) = codec.write(&drawing).expect("write initial CAD");
             let (cad, _) = codec.read(&bytes).expect("read initial CAD");
-            let mut native = Ifccad.export_ifccad(&cad).expect("convert to IFCCAD").drawing;
+            let mut native = Ifccad
+                .export_ifccad(&cad)
+                .expect("convert to IFCCAD")
+                .drawing;
             assert_eq!(native.plot_style_mode, mode, "{}", codec.name());
             let paper = &native.paper_layouts[0];
             let binding = native.plot_styles.layout_sources[&paper.id];

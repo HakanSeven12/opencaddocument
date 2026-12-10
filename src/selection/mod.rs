@@ -5,6 +5,7 @@ mod capture;
 mod entity_policy;
 mod field_coverage;
 mod layout;
+pub(crate) mod polyline2d;
 pub mod reconstruct;
 mod references;
 
@@ -58,7 +59,7 @@ impl CaptureRequest {
 /// Existing model types, owned independently of the source document.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectionPayload {
-    /// Common-only Point/Circle/Arc/Ellipse/LwPolyline/Spline/Ray/XLine model.
+    /// Typed roots, including the owned-child Polyline2D composite.
     Entity(Box<crate::EntityType>),
     Line(Box<Line>),
     MLine(Box<MLine>),

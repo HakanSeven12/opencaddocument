@@ -340,12 +340,28 @@ fn run_with_order(
         None
     };
     let new_style = needs_style && existing_style.is_none();
+    let child_counts = roots
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .map(|r| {
+            if let EntityType::Polyline2D(value) = &r.entity {
+                super::polyline2d::child_handle_count(value).map_err(construction)
+            } else {
+                Ok(0)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let child_total = child_counts
+        .iter()
+        .try_fold(0usize, |n, count| n.checked_add(*count))
+        .ok_or_else(|| construction("child reservation count overflow"))?;
     let mut candidate = target.clone();
     let count = if applied == 0 {
         0
     } else {
         applied
-            .checked_add(used.values().filter(|r| r.payload.is_some()).count())
+            .checked_add(child_total)
+            .and_then(|n| n.checked_add(used.values().filter(|r| r.payload.is_some()).count()))
             .and_then(|n| n.checked_add(order_count + usize::from(new_style)))
             .ok_or_else(|| construction("reservation count overflow"))?
     };
@@ -394,6 +410,11 @@ fn run_with_order(
     } else {
         (0..order_count).map(|_| next()).collect::<Result<_, _>>()?
     };
+    let mut child_handles = child_counts
+        .into_iter()
+        .map(|count| (0..count).map(|_| next()).collect::<Result<Vec<_>, _>>())
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
     if ids.next().is_some() {
         return Err(construction("reservation range longer than plan"));
     }
@@ -444,7 +465,21 @@ fn run_with_order(
                     );
                     style.name(&used).clone_into(&mut v.style_name);
                 }
+                let children = child_handles
+                    .next()
+                    .ok_or_else(|| construction("missing child allocation"))?;
+                if let EntityType::Polyline2D(value) = &mut entity {
+                    super::polyline2d::assign_child_handles(value, &children)
+                        .map_err(construction)?;
+                }
                 let added = candidate.add_entity(entity).map_err(construction)?;
+                if let Some(EntityType::Polyline2D(value)) = candidate.get_entity(h) {
+                    if !super::polyline2d::owned_handles(value).eq(children.iter().copied()) {
+                        return Err(construction(
+                            "POLYLINE child identities changed during insertion",
+                        ));
+                    }
+                }
                 if added != h
                     || candidate
                         .get_entity(h)

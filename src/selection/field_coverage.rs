@@ -1,7 +1,7 @@
 //! Exhaustive retained-field guards, independent of geometry serialization.
-//! Every non-common field below is retained scalar/geometry (including flags
-//! and vertex_id, which is not a CAD handle). Reference-bearing common state is
-//! classified by capture::common; source drawing Point display is context.
+//! Scalars and geometry use the existing typed model. Integer vertex IDs are
+//! not handles; Polyline2D VERTEX/SEQEND identities use the owned-child policy.
+//! Common references are classified by capture::common; Point display is context.
 use crate::entities::{
     Arc, Circle, Ellipse, LwPolyline, LwVertex, Point, Ray, Spline, SplineFlags, XLine,
 };
@@ -10,6 +10,7 @@ use crate::EntityType;
 pub(super) fn check(entity: &EntityType) {
     match entity {
         EntityType::Point(value) => check_point(value),
+        EntityType::Polyline2D(value) => check_polyline2d(value),
         EntityType::Circle(value) => check_circle(value),
         EntityType::Arc(value) => check_arc(value),
         EntityType::Ellipse(value) => check_ellipse(value),
@@ -165,3 +166,30 @@ const _: fn(&crate::Transparency) = |v| match v {
     | crate::Transparency::ByBlock
     | crate::Transparency::Explicit(_) => {}
 };
+
+fn check_polyline2d(value: &crate::entities::Polyline2D) {
+    let crate::entities::Polyline2D {
+        common: _,
+        flags: _,
+        smooth_surface: _,
+        start_width: _,
+        end_width: _,
+        thickness: _,
+        elevation: _,
+        normal: _,
+        vertices: _,
+        seqend_handle: _,
+    } = value;
+    for vertex in &value.vertices {
+        let crate::entities::Vertex2D {
+            location: _,
+            flags: _,
+            start_width: _,
+            end_width: _,
+            bulge: _,
+            curve_tangent: _,
+            id: _,
+            handle: _,
+        } = vertex;
+    }
+}

@@ -260,8 +260,8 @@ impl Projection {
 }
 
 pub(super) fn read(body: &[u8], version: frame::Version) -> Result<DocumentSelection> {
-    if version == frame::Version::V4 {
-        return v4::read(body);
+    if version >= frame::Version::V4 {
+        return v4::read(body, version);
     }
     let w: Selection =
         rmp_serde::from_slice(body).map_err(|e| error(Kind::InvalidBody, e.to_string()))?;
@@ -318,8 +318,8 @@ fn from_wire(w: Selection) -> Result<DocumentSelection> {
 }
 
 pub(super) fn write(s: &DocumentSelection, version: frame::Version) -> Result<Vec<u8>> {
-    if version == frame::Version::V4 {
-        return v4::write(s);
+    if version >= frame::Version::V4 {
+        return v4::write(s, version);
     }
     let mut p = Projection {
         array_items: frame::VALUE_LIMIT,

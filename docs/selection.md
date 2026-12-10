@@ -1,7 +1,7 @@
 # Owned document selections
 
 `selection::DocumentSelection` captures explicit `Line`, `MLine`, `Point`, `Circle`, `Arc`,
-`Ellipse`, `LwPolyline`, `Spline`, `Ray` and `XLine` roots in
+`Ellipse`, `LwPolyline`, `Spline`, `Ray`, `XLine` and ordinary `Polyline2D` roots in
 ModelSpace, PaperSpace and local block definitions with their supported
 dependencies. The selection is independent of the source `Document`.
 Enable the `selection` Cargo feature for capture and reconstruction. The API
@@ -113,7 +113,8 @@ for the exact supported boundary.
 
 The eight additional families use `SelectionPayload::Entity(Box<EntityType>)`:
 the existing public model is the owned payload. No second geometry DTO is
-maintained. Line and MLine keep their original payload variants. Other enum
+maintained. Line and MLine keep their original payload variants. Polyline2D
+adds the owned-child policy described below. Other enum
 variants, including Line/MLine disguised as Entity, are outside this boundary.
 One dependency description defines owner, layer and linetype slots across
 capture, storage validation and reconstruction; MLINE adds its style slots.
@@ -130,3 +131,17 @@ The same explicit-resource and destination-owner API can support copying
 between drawings. This extension provides the shared machinery, not a new
 clipboard UI or automatic mapping of every dependency or entity family.
 IFCCAD preservation of Ray/XLine is a separate adapter contribution.
+
+## Classic 2D POLYLINE
+
+`Polyline2D` shares the typed Entity payload and common owner/layer/linetype
+requirements, but its VERTEX and SEQEND handles are owned identities. The
+selection retains the source identities; reconstruction allocates fresh ones.
+The integer vertex `id` is source data and is not remapped as a CAD handle.
+Only the parent is selected and appears in owner membership and draw order.
+
+This contribution admits ordinary unfitted 2D paths: closure/PLINEGEN flags,
+no smoothing, zero child flags/tangent/Z. Fitted/mesh/nonplanar variants and
+attached child XDATA/reactors/dictionaries are explicitly outside coverage.
+Numeric width defaults remain source values; missing original field-presence
+information is not recovered. See the field and reconstruction coverage.

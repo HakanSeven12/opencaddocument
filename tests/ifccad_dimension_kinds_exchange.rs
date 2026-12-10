@@ -507,8 +507,8 @@ fn arc_sources_use_center_slot_one_and_angle_endpoints_two_and_three() {
         .unwrap();
     assert_eq!(association.associativity, 14);
     assert!(association.references[0].is_empty());
-    for slot in 1..4 {
-        assert_eq!(association.references[slot].len(), 1);
+    for references in &association.references[1..4] {
+        assert_eq!(references.len(), 1);
     }
     for transport in ["ascii", "binary", "dwg"] {
         let returned = Ifccad
