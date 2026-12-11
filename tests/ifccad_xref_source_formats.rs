@@ -32,7 +32,7 @@ fn preserving_dxf_source_keeps_typed_identity_even_with_dwg_filename() {
     else {
         panic!("XREF placement expected")
     };
-    assert_eq!(actual.source_id, expected.source_id);
+    assert_eq!(actual.target, expected.target);
     assert_eq!(actual.transform.scale, expected.transform.scale);
     assert_eq!(
         actual.transform.placement.origin,

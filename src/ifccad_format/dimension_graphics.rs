@@ -280,6 +280,8 @@ fn resources(d: &IfccadDocument) -> IfccadDocument {
     IfccadDocument {
         instance_clip_frame: d.instance_clip_frame,
         external_sources: d.external_sources.clone(),
+        ifc_views: Vec::new(),
+        ifc_xref_definitions: Vec::new(),
         table_styles: Vec::new(),
         table_data_links: Vec::new(),
         data_tables: Vec::new(),
@@ -322,6 +324,7 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
     Writer {
         file_sources: super::file_sources::State::new(drawing),
         external_sources: HashMap::new(),
+        ifc_xrefs: HashMap::new(),
         #[cfg(feature = "mline-pilot")]
         roundtrip: None,
         table_data_links: HashMap::new(),

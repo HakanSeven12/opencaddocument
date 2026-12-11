@@ -64,7 +64,10 @@ impl State {
             sources: drawing
                 .external_sources
                 .iter()
-                .filter(|s| s.source.base_point().is_none())
+                .filter(|s| {
+                    s.source.base_point().is_none()
+                        && !matches!(s.source, ifccad::IfccadExternalSourceContent::Ifc { .. })
+                })
                 .map(|s| (s.id, s.clone()))
                 .collect(),
             ..Default::default()
@@ -802,11 +805,10 @@ pub(super) fn diagnose_cad_metadata_loss(
             used.insert(source_id);
         }
     }
-    for source in drawing
-        .external_sources
-        .iter()
-        .filter(|s| s.source.base_point().is_none())
-    {
+    for source in drawing.external_sources.iter().filter(|s| {
+        s.source.base_point().is_none()
+            && !matches!(s.source, ifccad::IfccadExternalSourceContent::Ifc { .. })
+    }) {
         let path = format!(
             "/cad/d{}/externalSource/{}",
             drawing.drawing_id, source.id.0

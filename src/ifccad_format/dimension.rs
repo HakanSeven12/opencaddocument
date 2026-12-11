@@ -1029,6 +1029,7 @@ pub(super) fn dimension_out(
         label: label_out(base.text_override()),
         overrides,
         associations: Vec::new(),
+        ifc_xref_anchors: Vec::new(),
         graphics: None,
     })))
 }
@@ -1345,6 +1346,9 @@ fn associations_out(
             losses.note("chained dimension point references");
             continue;
         };
+        if super::ifc_anchors::placement(document, reference).is_some() {
+            continue;
+        }
         if reference.class_name != "AcDbOsnapPointRef"
             || !reference.xref_paths.is_empty()
             || !reference.intersection_objects.is_empty()
@@ -1464,7 +1468,8 @@ pub(super) fn associations_in(
     document: &mut Document,
     handles: &HashMap<u64, Handle>,
     losses: &mut Losses,
-) {
+) -> Result<(), Error> {
+    let mut issued_ifc_lines = super::ifc_anchors::IssuedLines::default();
     let scopes = drawing.blocks.iter().map(|block| &block.entities);
     let papers = drawing.paper_layouts.iter().map(|paper| &paper.entities);
     for entity in scopes
@@ -1543,6 +1548,12 @@ pub(super) fn associations_in(
                 ..Default::default()
             });
         }
+        for anchor in &dimension.ifc_xref_anchors {
+            issued_ifc_lines.check(drawing, anchor)?;
+            let (slot, reference) = super::ifc_anchors::to_cad(dimension, anchor, handles)?;
+            association.associativity |= 1 << slot;
+            association.references[slot].push(reference);
+        }
         if association.associativity == 0 {
             continue;
         }
@@ -1554,4 +1565,5 @@ pub(super) fn associations_in(
             .objects
             .insert(object.handle, ObjectType::Associative(object));
     }
+    Ok(())
 }

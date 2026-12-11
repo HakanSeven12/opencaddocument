@@ -21,6 +21,7 @@ pub struct IfccadRoundtripContext {
     external_source_definition_names: HashMap<Handle, String>,
     external_source_history: HashMap<(Handle, String), ifccad::IfccadExternalSource>,
     external_sources: HashMap<Handle, ifccad::IfccadExternalSource>,
+    ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities,
     header_id: String,
     drawing_id: u64,
     counters: IfccadIdCounters,
@@ -159,6 +160,7 @@ impl IfccadRoundtripContext {
             external_source_definition_names: HashMap::new(),
             external_source_history: HashMap::new(),
             external_sources: HashMap::new(),
+            ifc_identities: Default::default(),
             header_id: drawing.header.id.clone(),
             drawing_id: drawing.drawing_id,
             counters: drawing.id_counters,
@@ -196,9 +198,11 @@ impl IfccadRoundtripContext {
             let (Some(clip), Some(handle)) = (clip, handles.get(&entity.id)) else {
                 continue;
             };
-            if let Some(snapshot) =
-                crate::ifccad_format::instance_clip::Snapshot::capture(document, *handle, clip.clone())?
-            {
+            if let Some(snapshot) = crate::ifccad_format::instance_clip::Snapshot::capture(
+                document,
+                *handle,
+                clip.clone(),
+            )? {
                 self.instance_clips.insert(*handle, snapshot);
             }
         }
@@ -293,6 +297,18 @@ impl IfccadRoundtripContext {
         document: &Document,
         names: &Names,
     ) {
+        let ifc_blocks = names
+            .ifc_xrefs
+            .iter()
+            .filter_map(|(id, (name, _))| {
+                document
+                    .block_records
+                    .get(name)
+                    .map(|record| (record.handle, *id))
+            })
+            .collect();
+        self.ifc_identities =
+            crate::ifccad_format::ifc_xref::NativeIdentities::capture(drawing, ifc_blocks);
         for source in &drawing.external_sources {
             for ((id, _), name) in &names.external_sources {
                 if *id != source.id {
@@ -309,7 +325,15 @@ impl IfccadRoundtripContext {
         }
     }
 
-    pub(in crate::ifccad_format) fn file_source_state(&self) -> &crate::ifccad_format::file_sources::State {
+    pub(in crate::ifccad_format) fn ifc_identities(
+        &self,
+    ) -> &crate::ifccad_format::ifc_xref::NativeIdentities {
+        &self.ifc_identities
+    }
+
+    pub(in crate::ifccad_format) fn file_source_state(
+        &self,
+    ) -> &crate::ifccad_format::file_sources::State {
         &self.file_sources
     }
 
@@ -417,7 +441,10 @@ impl IfccadRoundtripContext {
         self.blocks.get(&handle).copied()
     }
 
-    pub(in crate::ifccad_format) fn pattern_id(&self, handle: Handle) -> Option<IfccadLinePatternId> {
+    pub(in crate::ifccad_format) fn pattern_id(
+        &self,
+        handle: Handle,
+    ) -> Option<IfccadLinePatternId> {
         self.patterns.get(&handle).copied()
     }
 
@@ -436,7 +463,11 @@ impl IfccadRoundtripContext {
             .expect("finite set of package names")
     }
 
-    pub(in crate::ifccad_format) fn remember_resources(&mut self, document: &Document, names: &Names) {
+    pub(in crate::ifccad_format) fn remember_resources(
+        &mut self,
+        document: &Document,
+        names: &Names,
+    ) {
         self.layers.extend(
             names
                 .layer_handles
@@ -485,6 +516,7 @@ impl IfccadRoundtripContext {
     }
 
     pub(in crate::ifccad_format) fn remember_export(&mut self, saved: SavedIdentities) {
+        self.ifc_identities.remember_saved(saved.ifc_identities);
         self.file_sources = saved.file_sources;
         self.counters = saved.counters;
         self.external_sources.extend(saved.external_sources);
@@ -580,6 +612,7 @@ pub(in crate::ifccad_format) struct SavedIdentities {
     file_sources: crate::ifccad_format::file_sources::State,
     external_source_history: HashMap<(Handle, String), ifccad::IfccadExternalSource>,
     external_sources: HashMap<Handle, ifccad::IfccadExternalSource>,
+    ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities,
     counters: IfccadIdCounters,
     entities: HashMap<Handle, u64>,
     layers: HashMap<Handle, u64>,
@@ -627,6 +660,10 @@ impl SavedIdentities {
             })
             .collect();
         Self {
+            ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities::capture(
+                &writer.drawing,
+                writer.ifc_xrefs.clone(),
+            ),
             file_sources: writer.file_sources.clone(),
             external_source_history: writer
                 .external_sources

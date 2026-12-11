@@ -2,7 +2,7 @@
 use super::*;
 use ifccad::{
     IfccadExternalSource, IfccadExternalSourceContent, IfccadExternalSourceId, IfccadXref,
-    IfccadXrefReferenceType,
+    IfccadXrefReferenceType, IfccadXrefTarget,
 };
 
 fn native_entities(drawing: &IfccadDocument) -> impl Iterator<Item = &IfccadEntity> {
@@ -75,7 +75,7 @@ pub(super) fn diagnose_dependency_losses(writer: &mut Writer<'_>) {
         }
         let references = native_entities(&writer.drawing)
             .filter_map(IfccadEntity::as_native)
-            .filter(|e| matches!(&e.kind, IfccadEntityKind::Xref(x) if bindings.iter().any(|r| writer.external_sources[&r.handle] == x.source_id)))
+            .filter(|e| matches!(&e.kind, IfccadEntityKind::Xref(x) if bindings.iter().any(|r| x.target == IfccadXrefTarget::Drawing(writer.external_sources[&r.handle]))))
             .count();
         if dependency
             .fingerprint_guid
@@ -144,7 +144,9 @@ pub(super) fn sources_in(
         let mut types: Vec<_> = native_entities(drawing)
             .filter_map(IfccadEntity::as_native)
             .filter_map(|e| match &e.kind {
-                IfccadEntityKind::Xref(x) if x.source_id == source.id => Some(x.reference_type),
+                IfccadEntityKind::Xref(x) if x.target == IfccadXrefTarget::Drawing(source.id) => {
+                    Some(x.reference_type)
+                }
                 _ => None,
             })
             .collect();
@@ -210,7 +212,7 @@ pub(super) fn sources_in(
                 reference_count: native_entities(drawing)
                     .filter_map(IfccadEntity::as_native)
                     .filter(
-                        |e| matches!(&e.kind,IfccadEntityKind::Xref(x) if x.source_id==source.id),
+                        |e| matches!(&e.kind,IfccadEntityKind::Xref(x) if x.target==IfccadXrefTarget::Drawing(source.id)),
                     )
                     .count()
                     .try_into()?,
@@ -225,11 +227,23 @@ pub(super) fn insert_in(
     names: &Names,
     losses: &mut Losses,
 ) -> Option<EntityType> {
-    let name = names
-        .external_sources
-        .get(&(xref.source_id, xref.reference_type))?;
+    let (name, records) = match xref.target {
+        IfccadXrefTarget::Drawing(id) => (
+            names.external_sources.get(&(id, xref.reference_type))?,
+            None,
+        ),
+        IfccadXrefTarget::IfcView(id) => {
+            let (name, records) = names.ifc_xrefs.get(&id)?;
+            (name, Some(records))
+        }
+    };
     let (origin, normal, frame) = placement_in(&xref.transform.placement);
     let mut insert = Insert::new(name.clone(), origin);
+    if let Some(records) = records {
+        for record in records {
+            insert.common.extended_data.upsert_record(record.clone());
+        }
+    }
     insert.normal = normal;
     insert.rotation = frame + xref.transform.rotation;
     let [x, y, z] = xref.transform.scale;
@@ -340,12 +354,17 @@ impl Writer<'_> {
             return Ok(None);
         }
         let placement = placement_out(insert.insert_point, insert.normal, 0.);
-        let Some(source_id) = self.external_source(record)? else {
-            return Ok(None);
+        let target = if let Some(definition) = self.ifc_xrefs.get(&record.handle) {
+            IfccadXrefTarget::IfcView(*definition)
+        } else {
+            let Some(source_id) = self.external_source(record)? else {
+                return Ok(None);
+            };
+            IfccadXrefTarget::Drawing(source_id)
         };
         Ok(Some(IfccadEntityKind::Xref(IfccadXref {
             clip: None,
-            source_id,
+            target,
             transform: IfccadBlockTransform {
                 placement,
                 rotation: insert.rotation,

@@ -127,7 +127,7 @@ fn main() -> std::result::Result<(), Error> {
             let IfccadEntityKind::Xref(xref) = &mut native.kind else {
                 unreachable!()
             };
-            xref.source_id = definition.id;
+            xref.target = IfccadXrefTarget::Drawing(definition.id);
             xref.transform.placement.origin[0] += index as f64 * 2000.;
             gallery.external_sources.push(definition);
             gallery.model.entities.push(entity);

@@ -49,6 +49,9 @@ mod external_sources;
 mod file_fonts;
 mod file_sources;
 pub use file_sources::cad_path as external_source_cad_path;
+mod ifc_anchors;
+mod ifc_continuity;
+mod ifc_xref;
 mod instance_clip;
 mod xref;
 pub use external_sources::{
@@ -88,7 +91,7 @@ const TEMPLATE: &str = r#"{
     "author": "OpenCAD",
     "timestamp": "1970-01-01T00:00:00Z"
   },
-  "imports": [{ "uri": "urn:example:ifccad:0.14.0" }],
+  "imports": [{ "uri": "urn:example:ifccad:0.15.0" }],
   "schemas": {},
   "data": [
     {
@@ -107,7 +110,7 @@ const TEMPLATE: &str = r#"{
           "nextLayoutId": 2,
           "nextLinePatternId": 1,
           "nextExternalSourceId": 1,
-          "profileVersion": "0.14.0",
+          "profileVersion": "0.15.0",
           "nextUcsId": 1,
           "nextModelWindowId": 1
         }
@@ -327,6 +330,7 @@ impl Ifccad {
             ..Default::default()
         };
         xref::sources_in(drawing, &mut document, &mut names, &mut losses)?;
+        ifc_xref::add_blocks(drawing, &mut document, &mut names, retains_file_metadata)?;
         #[cfg(feature = "mline-pilot")]
         if let Some(context) = context.as_deref_mut() {
             context.remember_external_sources(drawing, &document, &names);
@@ -464,7 +468,7 @@ impl Ifccad {
         annotation_policy::import(drawing, &mut document, &names, &handles)?;
         annotation_hatch::import_all(drawing, &mut document, &names, &handles, &mut losses)?;
         annotation_dimension::import_all(drawing, &mut document, &names, &handles, &mut losses)?;
-        dimension::associations_in(drawing, &mut document, &handles, &mut losses);
+        dimension::associations_in(drawing, &mut document, &handles, &mut losses)?;
         leader::link_import(drawing, &mut document, &handles)?;
         annotation_leader::import(drawing, &mut document, &names, &handles, &mut losses)?;
         #[cfg(feature = "mline-pilot")]
@@ -598,6 +602,7 @@ impl Ifccad {
                 }
             },
             external_sources: HashMap::new(),
+            ifc_xrefs: HashMap::new(),
             #[cfg(feature = "mline-pilot")]
             roundtrip: context.as_deref(),
             table_data_links: HashMap::new(),
@@ -627,6 +632,12 @@ impl Ifccad {
             dimension_sources: HashMap::new(),
         };
 
+        #[cfg(feature = "mline-pilot")]
+        let native_ifc_identities = writer.roundtrip.map(|context| context.ifc_identities());
+        #[cfg(not(feature = "mline-pilot"))]
+        let native_ifc_identities = None;
+        writer.ifc_xrefs =
+            ifc_xref::read_definitions(document, &mut writer.drawing, native_ifc_identities)?;
         annotation::write_scales(&mut writer)?;
         annotation_views::export(&mut writer)?;
         tables::write(&mut writer)?;
@@ -681,6 +692,7 @@ impl Ifccad {
                 &mut writer.losses,
             );
         }
+        ifc_anchors::export(&mut writer)?;
 
         leader::link_export(&mut writer)?;
         annotation_hatch::export_all(&mut writer)?;
@@ -757,6 +769,10 @@ struct Names {
             ifccad::IfccadXrefReferenceType,
         ),
         String,
+    >,
+    ifc_xrefs: HashMap<
+        ifccad::IfccadIfcXrefDefinitionId,
+        (String, Vec<acadrust::xdata::ExtendedDataRecord>),
     >,
     table_data_links: HashMap<ifccad::IfccadTableDataLinkId, Handle>,
     table_styles: HashMap<ifccad::IfccadTableStyleId, Handle>,
@@ -897,6 +913,7 @@ fn add_in(
 struct Writer<'a> {
     file_sources: file_sources::State,
     external_sources: HashMap<Handle, ifccad::IfccadExternalSourceId>,
+    ifc_xrefs: HashMap<Handle, ifccad::IfccadIfcXrefDefinitionId>,
     #[cfg(feature = "mline-pilot")]
     roundtrip: Option<&'a IfccadRoundtripContext>,
     table_data_links: HashMap<Handle, ifccad::IfccadTableDataLinkId>,
@@ -1109,7 +1126,9 @@ impl Writer<'_> {
             return Ok(None);
         }
         if record.flags.is_xref || record.flags.is_xref_overlay {
-            self.external_source(record)?;
+            if !ifc_xref::is_ifc_path(&record.xref_path) {
+                self.external_source(record)?;
+            }
             self.blocks.insert(key, None);
             return Ok(None);
         }

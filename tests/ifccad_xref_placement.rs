@@ -140,7 +140,7 @@ fn all_owners_and_relationships_survive_preserving_and_physical_cad() {
     assert_owners(&back.drawing, 1);
     assert_eq!(back.drawing.external_sources, d.external_sources);
     for (a, b) in xrefs(&back.drawing).iter().zip(xrefs(&d)) {
-        assert_eq!(a.source_id, b.source_id);
+        assert_eq!(a.target, b.target);
     }
     for format in [&Dxf as &dyn Format, &Dwg as &dyn Format] {
         let (bytes, losses) = format.write(&imported.document).unwrap();

@@ -60,13 +60,13 @@ fn xref_same_source_attach_overlay_preserving_roundtrip() {
         };
         assert_eq!(
             (
-                a.source_id,
+                a.target,
                 a.reference_type,
                 a.transform.scale,
                 a.transform.placement.origin
             ),
             (
-                b.source_id,
+                b.target,
                 b.reference_type,
                 b.transform.scale,
                 b.transform.placement.origin

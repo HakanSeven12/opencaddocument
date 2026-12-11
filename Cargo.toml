@@ -13,7 +13,7 @@ selection-storage = ["selection", "dep:serde", "dep:rmp-serde", "dep:serde_ignor
 serde = ["acadrust/serde", "dep:serde"]
 # The IFCCAD profile (IFCX syntax, `.ifcx` files) through the ifccad library
 # (OpenAEC Foundation).
-ifccad = ["dep:ifccad", "dep:web-time", "dep:num-rational", "dep:num-traits"]
+ifccad = ["dep:ifccad", "dep:web-time", "dep:num-rational", "dep:num-traits", "dep:serde", "dep:serde_json", "dep:sha2"]
 # Deprecated: the former name of the `ifccad` feature.
 ifcx = ["ifccad"]
 
@@ -23,10 +23,12 @@ rmp-serde = { version = "=1.3.0", optional = true }
 serde_ignored = { version = "=0.1.14", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # ifccad only reads and writes IFCCAD files; the mapping to `Document` lives here.
-ifccad = { git = "https://github.com/OpenAEC-Foundation/ifccad.git", rev = "d9bc5b2da2d48d587d351cdb2575fdb71ba28610", optional = true }
+ifccad = { git = "https://github.com/OpenAEC-Foundation/ifccad.git", rev = "09cbd01eda99254665c714afe252366483751b2d", optional = true }
 web-time = { version = "1", optional = true }
 num-rational = { version = "0.4", optional = true }
 num-traits = { version = "0.2", optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+sha2 = { version = "0.11", optional = true }
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -64,3 +66,7 @@ required-features = ["ifccad"]
 [[example]]
 name = "xref_placement_review"
 required-features = ["ifccad", "mline-pilot"]
+
+[[example]]
+name = "ifc_xref_review"
+required-features = ["ifccad"]
