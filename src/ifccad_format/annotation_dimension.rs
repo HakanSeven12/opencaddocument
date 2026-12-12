@@ -20,7 +20,13 @@ fn layout(p: &IfccadDimensionContextLayout) -> (u8, [bool; 5]) {
         values.map(|v| v.value),
     )
 }
-fn subtype_in(p: &IfccadDimensionContextGeometry, frame: &IfccadPlacement) -> DimSubtype {
+/// `chord` is the owner's own radius point: the context format keeps no
+/// separate one for a jogged radius, so the context repeats the owner's.
+fn subtype_in(
+    p: &IfccadDimensionContextGeometry,
+    frame: &IfccadPlacement,
+    chord: Vector3,
+) -> DimSubtype {
     use IfccadDimensionContextGeometry::*;
     let world = |p| annotation::world(p, frame, true);
     match p {
@@ -64,6 +70,7 @@ fn subtype_in(p: &IfccadDimensionContextGeometry, frame: &IfccadPlacement) -> Di
             display_center,
             jog_point,
         } => DimSubtype::RadialLarge {
+            first_arc_pt: chord,
             ovr_center: world(*display_center),
             jog_point: world(*jog_point),
         },
@@ -122,6 +129,7 @@ fn subtype_out(
             DimSubtype::RadialLarge {
                 ovr_center,
                 jog_point,
+                ..
             },
         ) => G::JoggedRadius {
             display_center: local(*ovr_center),
@@ -164,11 +172,17 @@ pub(super) fn import_all(
         let Some(handle) = handles.get(id).copied() else {
             continue;
         };
-        let owner = document
+        let owner_entity = document
             .get_entity(handle)
-            .ok_or_else(|| invalid("missing Dimension context owner"))?
-            .common()
-            .owner_handle;
+            .ok_or_else(|| invalid("missing Dimension context owner"))?;
+        let owner = owner_entity.common().owner_handle;
+        let chord = match owner_entity {
+            acadrust::entities::EntityType::Dimension(d) => match d.as_ref() {
+                acadrust::entities::Dimension::LargeRadial(v) => v.chord_point,
+                _ => Vector3::default(),
+            },
+            _ => Vector3::default(),
+        };
         let mut out = IfccadAnnotation {
             orientation: a.orientation,
             mode: a.mode,
@@ -233,7 +247,7 @@ pub(super) fn import_all(
                     has_arrow2: p.layout.second_arrow_present,
                     flip_arrow1: p.layout.flip_first,
                     flip_arrow2: p.layout.flip_second,
-                    subtype: subtype_in(&p.geometry, &source.placement),
+                    subtype: subtype_in(&p.geometry, &source.placement, chord),
                 })
             } else {
                 None
