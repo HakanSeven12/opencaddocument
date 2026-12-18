@@ -172,7 +172,10 @@ pub(super) fn attachment_reasons(
             ));
         }
         if !x.raw_dwg_eed.is_empty() {
-            out.push(format!("{} undecoded DWG XDATA block(s)", x.raw_dwg_eed.len()));
+            out.push(format!(
+                "{} undecoded DWG XDATA block(s)",
+                x.raw_dwg_eed.len()
+            ));
         }
     }
     if reactors > 0 {

@@ -73,13 +73,11 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
     } else if hatch.is_solid || hatch.gradient_color.enabled {
         HatchFill::Solid
     } else {
-        HatchFill::LinePattern(pattern_out(hatch).ok_or(
-            if hatch.pattern.lines.is_empty() {
-                "a pattern without lines"
-            } else {
-                "a pattern scale or angle out of range"
-            },
-        )?)
+        HatchFill::LinePattern(pattern_out(hatch).ok_or(if hatch.pattern.lines.is_empty() {
+            "a pattern without lines"
+        } else {
+            "a pattern scale or angle out of range"
+        })?)
     };
     let gradient =
         match validate_hatch_gradient(fill == HatchFill::Gradient, gradient.as_ref(), concrete) {
