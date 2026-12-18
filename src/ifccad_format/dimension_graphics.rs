@@ -351,6 +351,7 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
         layout_ids: HashMap::new(),
         ucs_ids: HashMap::new(),
         dim_styles: HashMap::new(),
+        dim_styles_pending: std::collections::HashSet::new(),
         dimension_sources: HashMap::new(),
     }
 }

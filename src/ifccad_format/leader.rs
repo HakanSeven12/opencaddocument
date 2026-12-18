@@ -171,6 +171,7 @@ pub(super) fn style_out(
     ),
     Error,
 > {
+    super::dimension::write_style(writer, name)?;
     let (id, base) = writer
         .dim_styles
         .get(&name.to_ascii_lowercase())

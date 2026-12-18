@@ -788,27 +788,48 @@ fn marker_in(
 pub(super) fn write_styles(writer: &mut Writer) -> Result<(), Error> {
     let document = writer.document;
     for style in document.dim_styles.iter() {
-        let Some(settings) = settings_out(style, writer) else {
-            writer
-                .losses
-                .note(format!("dimension style {}", style.name));
-            continue;
-        };
-        let id = writer.drawing.id_counters.allocate_dimension_style_id()?;
-        let key = style.name.to_ascii_lowercase();
-        writer
-            .dim_styles
-            .insert(key.clone(), (id, settings.clone()));
-        let leader_arrow = leader::arrow_out(style.dimldrblk, writer)?;
-        writer.drawing.dimension_styles.push(IfccadDimensionStyle {
-            annotative: style.annotative,
-            leader_arrow,
-            id,
-            name: style.name.clone(),
-            settings,
-            type_overrides: BTreeMap::new(),
-        });
+        write_style(writer, &style.name)?;
     }
+    Ok(())
+}
+
+/// Registers the dimension style `name` once. A style whose arrowhead
+/// block holds a leader of a style not registered yet registers that one
+/// first.
+pub(super) fn write_style(writer: &mut Writer, name: &str) -> Result<(), Error> {
+    let document = writer.document;
+    let key = name.to_ascii_lowercase();
+    let Some(style) = document.dim_styles.get(name) else {
+        return Ok(());
+    };
+    if writer.dim_styles.contains_key(&key) || !writer.dim_styles_pending.insert(key.clone()) {
+        return Ok(());
+    }
+    let settings = settings_out(style, writer);
+    writer.dim_styles_pending.remove(&key);
+    let Some(settings) = settings else {
+        writer
+            .losses
+            .note(format!("dimension style {}", style.name));
+        return Ok(());
+    };
+    // Registered while its own arrowhead converted.
+    if writer.dim_styles.contains_key(&key) {
+        return Ok(());
+    }
+    let id = writer.drawing.id_counters.allocate_dimension_style_id()?;
+    writer
+        .dim_styles
+        .insert(key.clone(), (id, settings.clone()));
+    let leader_arrow = leader::arrow_out(style.dimldrblk, writer)?;
+    writer.drawing.dimension_styles.push(IfccadDimensionStyle {
+        annotative: style.annotative,
+        leader_arrow,
+        id,
+        name: style.name.clone(),
+        settings,
+        type_overrides: BTreeMap::new(),
+    });
     Ok(())
 }
 
@@ -901,6 +922,7 @@ pub(super) fn dimension_out(
             0.0,
         ),
     };
+    write_style(writer, &base.style_name).ok()?;
     let key = base.style_name.to_ascii_lowercase();
     let key = match writer.dim_styles.contains_key(&key) {
         true => key,

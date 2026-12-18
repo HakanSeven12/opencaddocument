@@ -643,6 +643,7 @@ impl Ifccad {
             layout_ids: HashMap::new(),
             ucs_ids: HashMap::new(),
             dim_styles: HashMap::new(),
+            dim_styles_pending: std::collections::HashSet::new(),
             dimension_sources: HashMap::new(),
         };
 
@@ -967,6 +968,9 @@ struct Writer<'a> {
             ifccad::IfccadDimensionSettings,
         ),
     >,
+    /// Dimension styles being registered, so a marker block that uses its
+    /// own style does not register it again.
+    dim_styles_pending: std::collections::HashSet<String>,
     /// Point associations of each associated dimension, by its handle.
     dimension_sources: HashMap<
         Handle,
@@ -1039,7 +1043,10 @@ impl Writer<'_> {
     }
     fn entity_value(&mut self, entity: &EntityType) -> Result<Option<IfccadEntity>, Error> {
         let Some(mut kind) = self.kind(entity)? else {
-            self.losses.note(entity.as_entity().entity_type());
+            // A hatch notes its own reason.
+            if !matches!(entity, EntityType::Hatch(_)) {
+                self.losses.note(entity.as_entity().entity_type());
+            }
             return Ok(None);
         };
         if let EntityType::Insert(insert) = entity {
@@ -1171,9 +1178,22 @@ impl Writer<'_> {
             Some(id) => id,
             None => self.drawing.id_counters.allocate_block_id()?,
         };
-        self.blocks.insert(key, Some(id));
+        self.blocks.insert(key.clone(), Some(id));
         #[cfg(feature = "mline-pilot")]
         self.block_ids.insert(record.handle, id);
+        let converted = self.block_members(record, id);
+        if converted.is_err() {
+            // A block that did not convert keeps no id: a later use must
+            // not refer to a definition that was never written.
+            self.blocks.remove(&key);
+            #[cfg(feature = "mline-pilot")]
+            self.block_ids.remove(&record.handle);
+        }
+        converted.map(Some)
+    }
+
+    fn block_members(&mut self, record: &BlockRecord, id: u64) -> Result<u64, Error> {
+        let document = self.document;
         let mut entities = Vec::new();
         let members = dimension_graphics::ordered_members(document, record)?;
         #[cfg(feature = "mline-pilot")]
@@ -1221,7 +1241,7 @@ impl Writer<'_> {
             bounds: None,
             entities,
         });
-        Ok(Some(id))
+        Ok(id)
     }
 
     fn kind(&mut self, entity: &EntityType) -> Result<Option<IfccadEntityKind>, Error> {
