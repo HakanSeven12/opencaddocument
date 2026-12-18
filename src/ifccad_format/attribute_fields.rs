@@ -13,6 +13,29 @@ use ifccad::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+/// The variable or property a field code reads (`Filename`, `Area`, ...),
+/// never its object ids, format or cached value.
+fn field_property(code: &str) -> String {
+    let body = code.trim_start_matches("%<\\").trim_start();
+    let mut words = body.split(|c: char| c.is_whitespace() || c == '\\' || c == '>');
+    let evaluator = words.next().unwrap_or_default();
+    let target = match body.rfind(").") {
+        Some(i) if evaluator.starts_with("AcObjProp") => body[i + 2..]
+            .split(|c: char| c.is_whitespace() || c == '\\' || c == '>')
+            .next()
+            .unwrap_or_default(),
+        _ => words.find(|w| !w.is_empty()).unwrap_or_default(),
+    };
+    if target.is_empty() {
+        "no property".into()
+    } else {
+        target
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '.' || *c == '_')
+            .collect()
+    }
+}
+
 fn invalid(m: &str) -> Error {
     annotation::invalid(m)
 }
@@ -224,9 +247,11 @@ pub(super) fn capture(
                 Evaluator::ObjectProperty
             }
             _ => {
-                return Err(invalid(
-                    "attribute field evaluator is outside selected Filename/Length storage",
-                ))
+                return Err(invalid(&format!(
+                    "attribute field evaluator {} ({}) is outside selected Filename/Length storage",
+                    f.evaluator_id,
+                    field_property(&f.code)
+                )))
             }
         };
         if !f.xdata.records().is_empty() {

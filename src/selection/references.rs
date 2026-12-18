@@ -127,25 +127,61 @@ impl SourceIndex {
     }
     pub fn audit(&self, doc: &Document, key: SelectionRecordKey) -> Result<(), SelectionError> {
         self.unique(key, None)?;
-        if self.attached.contains(&key.handle)
-            || doc
-                .object_xdata
-                .get(&key.handle)
-                .is_some_and(|x| !x.records().is_empty() || !x.raw_dwg_eed.is_empty())
-            || !doc.object_reactors(key.handle).is_empty()
-            || doc.extension_dictionary_handle(key.handle).is_some()
-        {
+        let mut reasons = attachment_reasons(
+            doc.object_xdata.get(&key.handle),
+            doc.object_reactors(key.handle).len(),
+            doc.extension_dictionary_handle(key.handle).is_some(),
+        );
+        if reasons.is_empty() && self.attached.contains(&key.handle) {
+            reasons.push("an extension dictionary, reactor or XDATA relationship".into());
+        }
+        if !reasons.is_empty() {
             return Err(SelectionError {
                 kind: SelectionErrorKind::UnsupportedContent,
                 source: Some(key),
                 slot: None,
-                message:
-                    "attached XDATA, reactors or extension dictionary is outside capture coverage"
-                        .into(),
+                message: format!(
+                    "attached {} is outside capture coverage",
+                    reasons.join("; ")
+                ),
             });
         }
         Ok(())
     }
+}
+
+/// Names each attachment that keeps a record out of capture: the XDATA
+/// application names (never their values), the reactor count and the
+/// extension dictionary.
+pub(super) fn attachment_reasons(
+    xdata: Option<&acadrust::xdata::ExtendedData>,
+    reactors: usize,
+    xdictionary: bool,
+) -> Vec<String> {
+    let mut out = vec![];
+    if let Some(x) = xdata {
+        let apps: BTreeSet<&str> = x
+            .records()
+            .iter()
+            .map(|r| r.application_name.as_str())
+            .collect();
+        if !apps.is_empty() {
+            out.push(format!(
+                "XDATA of {}",
+                apps.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !x.raw_dwg_eed.is_empty() {
+            out.push(format!("{} undecoded DWG XDATA block(s)", x.raw_dwg_eed.len()));
+        }
+    }
+    if reactors > 0 {
+        out.push(format!("{reactors} reactor(s)"));
+    }
+    if xdictionary {
+        out.push("an extension dictionary".into());
+    }
+    out
 }
 
 /// One descriptor supplies both requirement evidence and closure traversal.

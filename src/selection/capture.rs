@@ -405,29 +405,38 @@ impl Capture<'_> {
             has_ds_data,
             raw_record,
         } = c;
-        if !extended_data.records().is_empty()
-            || !extended_data.raw_dwg_eed.is_empty()
-            || !reactors.is_empty()
-            || xdictionary_handle.is_some()
-            || [
-                *color_book_handle,
-                *full_visual_style_handle,
-                *face_visual_style_handle,
-                *edge_visual_style_handle,
-                *material_handle,
-                *plotstyle_handle,
-            ]
-            .iter()
-            .any(Option::is_some)
-            || *material_flags > 1
-            || *plotstyle_flags > 1
-            || r12_metadata.is_some()
-        {
+        let mut reasons = super::references::attachment_reasons(
+            Some(&*extended_data),
+            reactors.len(),
+            xdictionary_handle.is_some(),
+        );
+        for (name, handle) in [
+            ("colour book", &*color_book_handle),
+            ("full visual style", &*full_visual_style_handle),
+            ("face visual style", &*face_visual_style_handle),
+            ("edge visual style", &*edge_visual_style_handle),
+            ("material", &*material_handle),
+            ("plot style", &*plotstyle_handle),
+        ] {
+            if handle.is_some() {
+                reasons.push(format!("{name} reference"));
+            }
+        }
+        if *material_flags > 1 {
+            reasons.push(format!("material mode {material_flags}"));
+        }
+        if *plotstyle_flags > 1 {
+            reasons.push(format!("plot style mode {plotstyle_flags}"));
+        }
+        if r12_metadata.is_some() {
+            reasons.push("R12 entity metadata".into());
+        }
+        if !reasons.is_empty() {
             return Err(error(
                 SelectionErrorKind::UnsupportedContent,
                 Some(k),
                 None,
-                "entity contains attachments or resource/mode semantics outside capture coverage",
+                &format!("entity {} is outside capture coverage", reasons.join("; ")),
             ));
         }
         let (role, _) = self.owner(k, *owner_handle, *entity_mode)?;

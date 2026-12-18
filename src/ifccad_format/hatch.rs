@@ -37,7 +37,19 @@ const GRADIENTS: [(HatchGradientType, &str); 9] = [
     (HatchGradientType::InverseCurved, "INVCURVED"),
 ];
 
+/// A hatch IFCX cannot hold is noted as a loss under its pattern name and
+/// the reason, so a drawing's report groups the rejected hatches by cause.
 pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEntityKind> {
+    match hatch_kind(hatch, losses) {
+        Ok(kind) => Some(kind),
+        Err(reason) => {
+            losses.note(format!("HATCH {} ({reason})", hatch.pattern.name));
+            None
+        }
+    }
+}
+
+fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, String> {
     let mut loops = Vec::new();
     for path in &hatch.paths {
         let bits = path.flags.bits();
@@ -48,7 +60,7 @@ pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEnti
             outermost_hint: bits & 16 != 0,
         };
         loops.push(IfccadHatchLoop {
-            boundary: boundary_out(path)?,
+            boundary: boundary_out(path).ok_or_else(|| boundary_reason(path))?,
             source_entity_ids: Vec::new(),
             provenance: (!provenance.is_empty()).then_some(provenance),
             text_island: bits & 128 != 0,
@@ -61,7 +73,13 @@ pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEnti
     } else if hatch.is_solid || hatch.gradient_color.enabled {
         HatchFill::Solid
     } else {
-        HatchFill::LinePattern(pattern_out(hatch)?)
+        HatchFill::LinePattern(pattern_out(hatch).ok_or(
+            if hatch.pattern.lines.is_empty() {
+                "a pattern without lines"
+            } else {
+                "a pattern scale or angle out of range"
+            },
+        )?)
     };
     let gradient =
         match validate_hatch_gradient(fill == HatchFill::Gradient, gradient.as_ref(), concrete) {
@@ -100,13 +118,34 @@ pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEnti
         join_tolerance: DEFAULT_HATCH_JOIN_TOLERANCE,
         fill,
     };
-    let valid = validate_hatch_fill(&converted.fill).is_ok()
-        && validate_hatch_boundaries(
-            converted.loops.iter().map(|l| &l.boundary),
-            converted.join_tolerance,
-        )
-        .is_ok();
-    valid.then_some(IfccadEntityKind::Hatch(converted))
+    validate_hatch_fill(&converted.fill).map_err(|e| format!("pattern: {}", e.reason))?;
+    validate_hatch_boundaries(
+        converted.loops.iter().map(|l| &l.boundary),
+        converted.join_tolerance,
+    )
+    .map_err(|e| format!("boundary: {}", e.reason))?;
+    Ok(IfccadEntityKind::Hatch(converted))
+}
+
+/// Why `boundary_out` refused a loop.
+fn boundary_reason(path: &BoundaryPath) -> String {
+    let degenerate = path.edges.iter().any(|edge| match edge {
+        BoundaryEdge::EllipticArc(arc) => ellipse_axes(arc).is_none(),
+        _ => false,
+    });
+    if degenerate {
+        "boundary: a degenerate elliptic edge"
+    } else if path.edges.len() > 1
+        && path
+            .edges
+            .iter()
+            .any(|edge| matches!(edge, BoundaryEdge::Polyline(_)))
+    {
+        "boundary: a polyline mixed with other edges in one loop"
+    } else {
+        "boundary: a spline edge IFCX cannot hold"
+    }
+    .into()
 }
 
 pub(super) fn hatch_in(hatch: &IfccadHatch) -> Result<EntityType, Error> {
