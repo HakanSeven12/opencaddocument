@@ -145,10 +145,10 @@ pub use ifccad_format::dxf_external_source_content;
 #[cfg(feature = "ifccad")]
 pub use ifccad_format::external_source_cad_path;
 #[cfg(feature = "ifccad")]
-pub use ifccad_format::ifccad_external_source_content;
-#[cfg(feature = "ifccad")]
 pub use ifccad_format::validate_cad_external_sources;
 #[cfg(feature = "ifccad")]
 pub use ifccad_format::{
     external_source_location_from_cad_path, external_source_location_to_cad_path,
 };
+#[cfg(feature = "ifccad")]
+pub use ifccad_format::{ifccad_external_source_content, loaded_ifccad_external_source_content};

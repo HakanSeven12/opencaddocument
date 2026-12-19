@@ -57,7 +57,8 @@ mod xref;
 pub use external_sources::{
     dwg_external_source_content, dwg_xref_fingerprint_guid, dxf_external_source_content,
     external_source_location_from_cad_path, external_source_location_to_cad_path,
-    ifccad_external_source_content, validate_cad_external_sources,
+    ifccad_external_source_content, loaded_ifccad_external_source_content,
+    validate_cad_external_sources,
 };
 mod font;
 mod hatch;
@@ -208,7 +209,7 @@ impl Format for Ifccad {
 
     fn read(&self, bytes: &[u8]) -> Result<(Document, Vec<Loss>), Error> {
         let drawing = load_ifccad_bytes(bytes, Default::default())?.into_document();
-        let outcome = self.import_ifccad(&drawing)?;
+        let outcome = self.import_checked(&drawing)?;
         Ok((outcome.document, outcome.losses))
     }
 
@@ -245,6 +246,20 @@ impl Ifccad {
     ///
     /// Returns an error if IFCCAD validation or CAD document construction fails.
     pub fn import_ifccad(&self, drawing: &IfccadDocument) -> Result<IfccadImportOutcome, Error> {
+        ifccad::validate_ifccad_document(drawing)?;
+        self.import_checked(drawing)
+    }
+
+    /// Convert an immutable projection returned by the strict drawing reader.
+    /// The CAD destination checks and loss reporting still apply.
+    pub fn import_loaded_ifccad(
+        &self,
+        loaded: &ifccad::LoadedIfccadDrawing,
+    ) -> Result<IfccadImportOutcome, Error> {
+        self.import_checked(loaded.document())
+    }
+
+    fn import_checked(&self, drawing: &IfccadDocument) -> Result<IfccadImportOutcome, Error> {
         if let Some(source) = drawing.external_sources.iter().find(|source| {
             source.source.base_point().is_some()
                 && source.source.format() != ifccad::IfccadExternalSourceFormat::Dwg
@@ -271,6 +286,25 @@ impl Ifccad {
         &self,
         drawing: &IfccadDocument,
     ) -> Result<(IfccadImportOutcome, IfccadRoundtripContext), Error> {
+        ifccad::validate_ifccad_document(drawing)?;
+        self.import_preserving_checked(drawing)
+    }
+
+    /// Import a strict reader result for editing, retaining the same context
+    /// and checking the same preservation scope as the logical drawing path.
+    #[cfg(feature = "mline-pilot")]
+    pub fn import_loaded_ifccad_preserving(
+        &self,
+        loaded: &ifccad::LoadedIfccadDrawing,
+    ) -> Result<(IfccadImportOutcome, IfccadRoundtripContext), Error> {
+        self.import_preserving_checked(loaded.document())
+    }
+
+    #[cfg(feature = "mline-pilot")]
+    fn import_preserving_checked(
+        &self,
+        drawing: &IfccadDocument,
+    ) -> Result<(IfccadImportOutcome, IfccadRoundtripContext), Error> {
         let mut context = IfccadRoundtripContext::new(drawing);
         let imported = self.import_ifccad_inner(drawing, Some(&mut context))?;
         Ok((imported, context))
@@ -281,7 +315,6 @@ impl Ifccad {
         drawing: &IfccadDocument,
         #[cfg(feature = "mline-pilot")] mut context: Option<&mut IfccadRoundtripContext>,
     ) -> Result<IfccadImportOutcome, Error> {
-        ifccad::validate_ifccad_document(drawing)?;
         #[cfg(feature = "mline-pilot")]
         selection_preservation::check_preservation_scope(drawing)?;
         let mut losses = Losses::default();
