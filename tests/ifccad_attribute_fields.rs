@@ -211,3 +211,47 @@ fn field_objects_and_cached_code_survive_physical_cad() {
         }
     }
 }
+
+#[test]
+fn any_object_property_field_is_stored_with_its_target() {
+    // A dynamic block lookup reads `lookupString`; the code starts at the bare `\`.
+    let (mut d, host, line) = field_drawing(true);
+    let mut field = NewField::new(
+        "\\AcObjProp Object(%<\\_ObjIdx 0>%).Parameter(12).lookupString",
+        "Door A",
+    );
+    field.objects = vec![line];
+    d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field]).unwrap();
+    let native = Ifccad.export_ifccad(&d).unwrap();
+    let returned = Ifccad.import_ifccad(&native.drawing).unwrap();
+    let again = Ifccad.export_ifccad(&returned.document).unwrap();
+    let fields = |n: &opencaddocument::IfccadExportOutcome| {
+        n.drawing
+            .model
+            .entities
+            .iter()
+            .filter_map(|e| e.as_native())
+            .find_map(|e| match &e.kind {
+                IfccadEntityKind::AttributeDefinition(a) => a.fields.clone(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stored = fields(&native);
+    assert_eq!(stored.records[1].cache.display, "Door A");
+    assert!(stored.records[1]
+        .code
+        .iter()
+        .any(|p| matches!(p, Part::Literal(s) if s.ends_with(".lookupString"))));
+    assert_eq!(fields(&again), stored);
+}
+
+#[test]
+fn refused_evaluator_names_its_property_with_or_without_the_wrapper() {
+    for code in ["%<\\AcSm SheetSet.Name>%", "\\AcSm SheetSet.Name"] {
+        let (mut d, h, _) = field_drawing(false);
+        d.set_text_field(h, "%<\\_FldIdx 0>%", vec![NewField::new(code, "Set")]).unwrap();
+        let error = Ifccad.export_ifccad(&d).unwrap_err().to_string();
+        assert!(error.contains("AcSm (SheetSet.Name)"), "{code}: {error}");
+    }
+}

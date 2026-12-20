@@ -2,7 +2,8 @@
 use super::*;
 use crate::entities::Polyline2D;
 use crate::selection::{
-    CaptureRequest, DocumentSelection, SelectionPayload, SelectionRecordKey, SelectionRecordKind,
+    CaptureRequest, DocumentSelection, SelectionErrorKind, SelectionPayload, SelectionRecordKey,
+    SelectionRecordKind,
 };
 use ifccad::*;
 use std::collections::BTreeMap;
@@ -189,9 +190,22 @@ pub(super) fn capture(
         kind: SelectionRecordKind::Layer,
         handle: layer.handle,
     });
-    let selection = DocumentSelection::capture(writer.document, &request)
-        .map_err(error)?
-        .selection;
+    let selection = match DocumentSelection::capture(writer.document, &request) {
+        Ok(captured) => captured.selection,
+        // Content capture cannot carry (XDATA, a reactor, a resource) leaves
+        // the native polyline without its source form, named as a loss.
+        Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
+            writer.losses.located_loss(
+                entity.common().handle,
+                format!(
+                    "classic POLYLINE source form not preserved, direct CAD return uses LWPOLYLINE: {}",
+                    e.message
+                ),
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(error(e)),
+    };
     let bytes = crate::selection_storage::encode(&selection).map_err(error)?;
     let baseline = PolylineBaseline::from_projected(&project(kind)?)?.encode()?;
     crate::selection_storage::supplement_budget(&bytes, &baseline).map_err(error)?;

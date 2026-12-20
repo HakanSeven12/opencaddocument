@@ -66,7 +66,7 @@ pub(super) fn capture_group(
     owner: Owner,
 ) -> Result<HashMap<Handle, IfccadEntity>, Error> {
     use ifccad::*;
-    let roots: Vec<_> = entities
+    let mut roots: Vec<_> = entities
         .iter()
         .copied()
         .filter(|e| needs_preservation(e))
@@ -82,24 +82,47 @@ pub(super) fn capture_group(
         || format!("selection-{}", backing.0),
         |context| context.package_namespace(backing),
     );
-    let mut request = CaptureRequest::new(
-        &namespace,
-        roots.iter().map(|e| e.common().handle).collect(),
-    );
-    for e in &roots {
-        let layer = writer
-            .document
-            .layers
-            .get(&e.common().layer)
-            .ok_or_else(|| error("missing source layer"))?;
-        request.external.insert(SelectionRecordKey {
-            kind: SelectionRecordKind::Layer,
-            handle: layer.handle,
-        });
-    }
-    let selection = DocumentSelection::capture(writer.document, &request)
-        .map_err(error)?
-        .selection;
+    let selection = loop {
+        if roots.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut request = CaptureRequest::new(
+            &namespace,
+            roots.iter().map(|e| e.common().handle).collect(),
+        );
+        for e in &roots {
+            let layer = writer
+                .document
+                .layers
+                .get(&e.common().layer)
+                .ok_or_else(|| error("missing source layer"))?;
+            request.external.insert(SelectionRecordKey {
+                kind: SelectionRecordKind::Layer,
+                handle: layer.handle,
+            });
+        }
+        match DocumentSelection::capture(writer.document, &request) {
+            Ok(captured) => break captured.selection,
+            // Content capture cannot carry (an attachment, a mode) keeps only
+            // that root out: it converts on its own, with the reason as a loss.
+            Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
+                let handle = e.source.map(|k| k.handle);
+                let Some(i) = roots.iter().position(|r| Some(r.common().handle) == handle) else {
+                    return Err(error(e));
+                };
+                let root = roots.remove(i);
+                writer.losses.located_loss(
+                    root.common().handle,
+                    format!(
+                        "{} not preserved: {}",
+                        root.as_entity().entity_type(),
+                        e.message
+                    ),
+                );
+            }
+            Err(e) => return Err(error(e)),
+        }
+    };
     let (version, bytes) = selection_storage::encode_versioned(&selection).map_err(error)?;
     if version != 4 && u32::from(version) != owner.storage_version() {
         return Err(error("captured storage version disagrees with owner"));

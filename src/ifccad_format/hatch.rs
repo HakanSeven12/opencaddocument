@@ -67,6 +67,16 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
         });
     }
 
+    // Floating noise grows with the coordinates: far from the origin a
+    // loop's stored ends can miss each other by more than the default.
+    let largest = loops.iter().map(|l| magnitude(&l.boundary)).fold(0.0, f64::max);
+    let join_tolerance = DEFAULT_HATCH_JOIN_TOLERANCE.max(largest * 1e-12);
+    for hatch_loop in &mut loops {
+        if let HatchBoundary2::Edges(edges) = &mut hatch_loop.boundary {
+            chain(edges, join_tolerance);
+        }
+    }
+
     let gradient = gradient_out(&hatch.gradient_color);
     let fill = if hatch.gradient_color.enabled && gradient.is_some() {
         HatchFill::Gradient
@@ -113,7 +123,7 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
             HatchStyleType::Outer => HatchAreaRule::Outer,
             HatchStyleType::Ignore => HatchAreaRule::Ignore,
         },
-        join_tolerance: DEFAULT_HATCH_JOIN_TOLERANCE,
+        join_tolerance,
         fill,
     };
     validate_hatch_fill(&converted.fill).map_err(|e| format!("pattern: {}", e.reason))?;
@@ -121,8 +131,183 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
         converted.loops.iter().map(|l| &l.boundary),
         converted.join_tolerance,
     )
-    .map_err(|e| format!("boundary: {}", e.reason))?;
+    .map_err(|e| {
+        let shape = e
+            .loop_index
+            .and_then(|l| converted.loops.get(l))
+            .map(|l| shape(&l.boundary, e.edge_index))
+            .unwrap_or("no loop");
+        format!("boundary: {shape}: {}", e.reason)
+    })?;
     Ok(IfccadEntityKind::Hatch(converted))
+}
+
+/// What a refused loop (or its edge) is, without its coordinates, so the
+/// report still groups hatches by cause.
+fn shape(boundary: &HatchBoundary2, edge: Option<usize>) -> &'static str {
+    match boundary {
+        HatchBoundary2::Polyline { vertices, bulges } => {
+            let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
+            let distinct: std::collections::BTreeSet<_> =
+                vertices.iter().map(|v| (bits(v[0]), bits(v[1]))).collect();
+            if bulges.iter().all(|b| *b == 0.0) && distinct.len() < 3 {
+                "a polyline loop with fewer than 3 distinct vertices"
+            } else {
+                "a polyline loop"
+            }
+        }
+        HatchBoundary2::Circle { .. } => "a circle loop",
+        HatchBoundary2::Ellipse { .. } => "an ellipse loop",
+        HatchBoundary2::Edges(edges) => {
+            let edge = edge.and_then(|i| edges.get(i));
+            let sweep = match edge {
+                Some(HatchEdge2::CircularArc { sweep_parameter, .. }) => Some(*sweep_parameter),
+                Some(HatchEdge2::EllipticArc { sweep_parameter, .. }) => Some(*sweep_parameter),
+                _ => None,
+            };
+            if sweep.is_some_and(|w| w == 0.0 || w.abs() >= TAU) {
+                return "an arc edge of zero or full sweep";
+            }
+            match edge {
+                Some(HatchEdge2::Line { start, end }) if start == end => "a zero-length line edge",
+                Some(HatchEdge2::Line { .. }) => "a line edge",
+                Some(HatchEdge2::CircularArc { .. }) => "a circular arc edge",
+                Some(HatchEdge2::EllipticArc { .. }) => "an elliptic arc edge",
+                Some(HatchEdge2::Spline { .. }) => "a spline edge",
+                None => "an edge loop",
+            }
+        }
+    }
+}
+
+/// The largest coordinate a loop reaches.
+fn magnitude(boundary: &HatchBoundary2) -> f64 {
+    let p = |q: &[f64; 2]| q[0].abs().max(q[1].abs());
+    match boundary {
+        HatchBoundary2::Polyline { vertices, .. } => vertices.iter().map(p).fold(0.0, f64::max),
+        HatchBoundary2::Circle { center, radius } => p(center) + radius,
+        HatchBoundary2::Ellipse {
+            center,
+            semi_major_radius,
+            ..
+        } => p(center) + semi_major_radius,
+        HatchBoundary2::Edges(edges) => edges
+            .iter()
+            .map(|e| match e {
+                HatchEdge2::Spline { control, .. } => {
+                    control.points.iter().map(p).fold(0.0, f64::max)
+                }
+                HatchEdge2::Line { start, end } => p(start).max(p(end)),
+                HatchEdge2::CircularArc { center, radius, .. } => p(center) + radius,
+                HatchEdge2::EllipticArc {
+                    center,
+                    semi_major_radius,
+                    ..
+                } => p(center) + semi_major_radius,
+            })
+            .fold(0.0, f64::max),
+    }
+}
+
+/// Where an edge starts and ends; `None` for a spline.
+fn ends(edge: &HatchEdge2) -> Option<([f64; 2], [f64; 2])> {
+    let at = |c: [f64; 2], u: [f64; 2], a: f64, b: f64, t: f64| {
+        let (sin, cos) = t.sin_cos();
+        [
+            c[0] + a * cos * u[0] - b * sin * u[1],
+            c[1] + a * cos * u[1] + b * sin * u[0],
+        ]
+    };
+    match *edge {
+        HatchEdge2::Line { start, end } => Some((start, end)),
+        HatchEdge2::CircularArc {
+            center,
+            radius: r,
+            start_parameter: s,
+            sweep_parameter: w,
+        } => Some((at(center, [1.0, 0.0], r, r, s), at(center, [1.0, 0.0], r, r, s + w))),
+        HatchEdge2::EllipticArc {
+            center,
+            x_axis,
+            semi_major_radius: a,
+            semi_minor_radius: b,
+            start_parameter: s,
+            sweep_parameter: w,
+        } => Some((at(center, x_axis, a, b, s), at(center, x_axis, a, b, s + w))),
+        HatchEdge2::Spline { .. } => None,
+    }
+}
+
+fn reversed(edge: HatchEdge2) -> HatchEdge2 {
+    match edge {
+        HatchEdge2::Line { start, end } => HatchEdge2::Line {
+            start: end,
+            end: start,
+        },
+        HatchEdge2::CircularArc {
+            center,
+            radius,
+            start_parameter: s,
+            sweep_parameter: w,
+        } => HatchEdge2::CircularArc {
+            center,
+            radius,
+            start_parameter: s + w,
+            sweep_parameter: -w,
+        },
+        HatchEdge2::EllipticArc {
+            center,
+            x_axis,
+            semi_major_radius,
+            semi_minor_radius,
+            start_parameter: s,
+            sweep_parameter: w,
+        } => HatchEdge2::EllipticArc {
+            center,
+            x_axis,
+            semi_major_radius,
+            semi_minor_radius,
+            start_parameter: s + w,
+            sweep_parameter: -w,
+        },
+        spline => spline,
+    }
+}
+
+/// Puts a loop's edges head to tail when they are stored out of order or
+/// direction. The loop stays as stored unless the chain closes within
+/// `tolerance`; loops with a spline edge stay as stored.
+fn chain(edges: &mut Vec<HatchEdge2>, tolerance: f64) {
+    let gap = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let closed = |e: &[HatchEdge2]| {
+        (0..e.len()).all(|i| {
+            let (Some(a), Some(b)) = (ends(&e[i]), ends(&e[(i + 1) % e.len()])) else {
+                return false;
+            };
+            gap(a.1, b.0) <= tolerance
+        })
+    };
+    if edges.len() < 2 || edges.iter().any(|e| ends(e).is_none()) || closed(edges) {
+        return;
+    }
+    let mut rest = edges.clone();
+    let mut out = vec![rest.remove(0)];
+    while !rest.is_empty() {
+        let tail = ends(out.last().expect("first edge")).expect("no spline").1;
+        let distance = |&(i, flip): &(usize, bool)| {
+            let (start, end) = ends(&rest[i]).expect("no spline");
+            gap(tail, if flip { end } else { start })
+        };
+        let (i, flip) = (0..rest.len())
+            .flat_map(|i| [(i, false), (i, true)])
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .expect("edges left");
+        let edge = rest.remove(i);
+        out.push(if flip { reversed(edge) } else { edge });
+    }
+    if closed(&out) {
+        *edges = out;
+    }
 }
 
 /// Why `boundary_out` refused a loop.

@@ -16,7 +16,12 @@ use std::collections::{BTreeSet, HashMap};
 /// The variable or property a field code reads (`Filename`, `Area`, ...),
 /// never its object ids, format or cached value.
 fn field_property(code: &str) -> String {
-    let body = code.trim_start_matches("%<\\").trim_start();
+    // A stored code may carry its `%<` wrapper or start at the bare `\`.
+    let body = code
+        .trim_start()
+        .trim_start_matches("%<")
+        .trim_start_matches('\\')
+        .trim_start();
     let mut words = body.split(|c: char| c.is_whitespace() || c == '\\' || c == '>');
     let evaluator = words.next().unwrap_or_default();
     let target = match body.rfind(").") {
@@ -243,12 +248,13 @@ pub(super) fn capture(
         let evaluator = match f.evaluator_id.as_str() {
             "_text" => Evaluator::TextTemplate,
             "AcVar" | "AcVar.16.2" if f.code.contains("Filename") => Evaluator::DrawingVariable,
-            "AcObjProp" | "AcObjProp.16.2" if f.code.contains(".Length") => {
-                Evaluator::ObjectProperty
-            }
+            // The code is stored verbatim with its object reference bound,
+            // so any property of the object (`Length`, `Area`, a dynamic
+            // block parameter's `lookupString`, ...) round-trips alike.
+            "AcObjProp" | "AcObjProp.16.2" => Evaluator::ObjectProperty,
             _ => {
                 return Err(invalid(&format!(
-                    "attribute field evaluator {} ({}) is outside selected Filename/Length storage",
+                    "attribute field evaluator {} ({}) is outside selected Filename/object property storage",
                     f.evaluator_id,
                     field_property(&f.code)
                 )))
