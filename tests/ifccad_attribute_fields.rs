@@ -310,6 +310,9 @@ fn a_null_auxiliary_object_value_exports_as_empty() {
         .iter()
         .find(|a| a.key == "ACFD_FIELD_VALUE")
         .expect("the null auxiliary value");
-    assert_eq!(auxiliary.cache.value, ifccad::IfccadAttributeFieldValue::Empty);
+    assert_eq!(
+        auxiliary.cache.value,
+        ifccad::IfccadAttributeFieldValue::Empty
+    );
     assert_eq!(fields(&again), stored);
 }

@@ -132,7 +132,11 @@ pub(super) fn capture_group(
                 }
                 let dependency = e
                     .source
-                    .filter(|key| refused.iter().all(|&i| roots[i].common().handle != key.handle))
+                    .filter(|key| {
+                        refused
+                            .iter()
+                            .all(|&i| roots[i].common().handle != key.handle)
+                    })
                     .map(|key| format!(" (dependency {:?} {:X})", key.kind, key.handle.value()))
                     .unwrap_or_default();
                 for i in refused.into_iter().rev() {

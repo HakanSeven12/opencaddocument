@@ -88,6 +88,9 @@ fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(out.entity_ids.contains_key(&kept));
     let loss = loss_for(&out, "MLINE not preserved");
-    assert!(loss.contains("dependency Object") && loss.contains("1 reactor(s)"), "{loss}");
+    assert!(
+        loss.contains("dependency Object") && loss.contains("1 reactor(s)"),
+        "{loss}"
+    );
     assert!(out.drawing.preservation.is_some());
 }
