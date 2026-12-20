@@ -127,23 +127,21 @@ impl SourceIndex {
     }
     pub fn audit(&self, doc: &Document, key: SelectionRecordKey) -> Result<(), SelectionError> {
         self.unique(key, None)?;
-        // An entity keeps its attachments in its common data, an object or
-        // table record beside the document.
+        // An entity keeps its attachments in its common data as well as
+        // beside the document.
         let entity = (key.kind == SelectionRecordKind::Entity)
             .then(|| doc.get_entity(key.handle))
-            .flatten();
-        let mut reasons = match entity {
-            Some(e) => attachment_reasons(
-                Some(&e.common().extended_data),
-                e.common().reactors.len(),
-                e.common().xdictionary_handle.is_some(),
-            ),
-            None => attachment_reasons(
-                doc.object_xdata.get(&key.handle),
-                doc.object_reactors(key.handle).len(),
-                doc.extension_dictionary_handle(key.handle).is_some(),
-            ),
-        };
+            .flatten()
+            .map(|e| e.common());
+        let own_xdata = entity
+            .map(|c| &c.extended_data)
+            .filter(|x| !x.records().is_empty() || !x.raw_dwg_eed.is_empty());
+        let mut reasons = attachment_reasons(
+            own_xdata.or(doc.object_xdata.get(&key.handle)),
+            entity.map_or(0, |c| c.reactors.len()) + doc.object_reactors(key.handle).len(),
+            entity.is_some_and(|c| c.xdictionary_handle.is_some())
+                || doc.extension_dictionary_handle(key.handle).is_some(),
+        );
         if reasons.is_empty() && self.attached.contains(&key.handle) {
             reasons.push("an extension dictionary, reactor or XDATA relationship".into());
         }
