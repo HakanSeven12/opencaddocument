@@ -82,17 +82,14 @@ pub(super) fn capture_group(
         || format!("selection-{}", backing.0),
         |context| context.package_namespace(backing),
     );
-    let selection = loop {
-        if roots.is_empty() {
-            return Ok(HashMap::new());
-        }
+    let document = writer.document;
+    let request_for = |roots: &[&EntityType]| -> Result<CaptureRequest, Error> {
         let mut request = CaptureRequest::new(
             &namespace,
             roots.iter().map(|e| e.common().handle).collect(),
         );
-        for e in &roots {
-            let layer = writer
-                .document
+        for e in roots {
+            let layer = document
                 .layers
                 .get(&e.common().layer)
                 .ok_or_else(|| error("missing source layer"))?;
@@ -101,24 +98,54 @@ pub(super) fn capture_group(
                 handle: layer.handle,
             });
         }
-        match DocumentSelection::capture(writer.document, &request) {
+        Ok(request)
+    };
+    let selection = loop {
+        if roots.is_empty() {
+            return Ok(HashMap::new());
+        }
+        match DocumentSelection::capture(document, &request_for(&roots)?) {
             Ok(captured) => break captured.selection,
             // Content capture cannot carry (an attachment, a mode) keeps only
-            // that root out: it converts on its own, with the reason as a loss.
+            // the roots it belongs to out: they convert on their own, with the
+            // reason as a loss.
             Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
-                let handle = e.source.map(|k| k.handle);
-                let Some(i) = roots.iter().position(|r| Some(r.common().handle) == handle) else {
-                    return Err(error(e));
+                let source = e.source.map(|k| k.handle);
+                let refused = match roots.iter().position(|r| Some(r.common().handle) == source) {
+                    Some(i) => vec![i],
+                    // A record the roots depend on (a style, a dictionary): the
+                    // roots whose own capture reaches it stay out.
+                    None => {
+                        let mut refused = Vec::new();
+                        for (i, root) in roots.iter().enumerate() {
+                            let alone =
+                                DocumentSelection::capture(document, &request_for(&[*root])?);
+                            if alone.is_err_and(|a| a.kind == e.kind && a.source == e.source) {
+                                refused.push(i);
+                            }
+                        }
+                        refused
+                    }
                 };
-                let root = roots.remove(i);
-                writer.losses.located_loss(
-                    root.common().handle,
-                    format!(
-                        "{} not preserved: {}",
-                        root.as_entity().entity_type(),
-                        e.message
-                    ),
-                );
+                if refused.is_empty() {
+                    return Err(error(e));
+                }
+                let dependency = e
+                    .source
+                    .filter(|key| refused.iter().all(|&i| roots[i].common().handle != key.handle))
+                    .map(|key| format!(" (dependency {:?} {:X})", key.kind, key.handle.value()))
+                    .unwrap_or_default();
+                for i in refused.into_iter().rev() {
+                    let root = roots.remove(i);
+                    writer.losses.located_loss(
+                        root.common().handle,
+                        format!(
+                            "{} not preserved{dependency}: {}",
+                            root.as_entity().entity_type(),
+                            e.message
+                        ),
+                    );
+                }
             }
             Err(e) => return Err(error(e)),
         }

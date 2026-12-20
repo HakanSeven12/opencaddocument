@@ -257,3 +257,59 @@ fn refused_evaluator_names_its_property_with_or_without_the_wrapper() {
         assert!(error.contains("AcSm (SheetSet.Name)"), "{code}: {error}");
     }
 }
+
+/// A lookup field whose auxiliary value names a null object exports: the null
+/// object has nothing to point at and is kept as an empty value (#48).
+#[test]
+fn a_null_auxiliary_object_value_exports_as_empty() {
+    use opencaddocument::entities::table::{CellValue, CellValueType};
+    use opencaddocument::objects::{FieldChildValue, ObjectType};
+    let (mut d, host, line) = field_drawing(true);
+    let mut field = NewField::new(
+        "\\AcObjProp Object(%<\\_ObjIdx 0>%).Parameter(12).lookupString",
+        "Door A",
+    );
+    field.objects = vec![line];
+    d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field])
+        .unwrap();
+    let mut null = CellValue::new();
+    null.value_type = CellValueType::Handle;
+    null.raw_type_code = 64;
+    null.handle_value = Some(Handle::NULL);
+    let lookup = d
+        .objects
+        .values_mut()
+        .find_map(|o| match o {
+            ObjectType::Field(f) if f.code.ends_with(".lookupString") => Some(f),
+            _ => None,
+        })
+        .expect("the lookup field");
+    lookup.child_values.push(FieldChildValue {
+        key: "ACFD_FIELD_VALUE".into(),
+        value: null,
+    });
+
+    let native = Ifccad.export_ifccad(&d).unwrap();
+    let returned = Ifccad.import_ifccad(&native.drawing).unwrap();
+    let again = Ifccad.export_ifccad(&returned.document).unwrap();
+    let fields = |n: &opencaddocument::IfccadExportOutcome| {
+        n.drawing
+            .model
+            .entities
+            .iter()
+            .filter_map(|e| e.as_native())
+            .find_map(|e| match &e.kind {
+                IfccadEntityKind::AttributeDefinition(a) => a.fields.clone(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stored = fields(&native);
+    let auxiliary = stored.records[1]
+        .auxiliary_values
+        .iter()
+        .find(|a| a.key == "ACFD_FIELD_VALUE")
+        .expect("the null auxiliary value");
+    assert_eq!(auxiliary.cache.value, ifccad::IfccadAttributeFieldValue::Empty);
+    assert_eq!(fields(&again), stored);
+}

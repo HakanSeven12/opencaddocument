@@ -56,11 +56,13 @@ fn cache_out(v: &CellValue, display: &str) -> Result<Cache, Error> {
             Value::Integer(v.numeric_value as i64)
         }
         CellValueType::Double if v.numeric_value.is_finite() => Value::Real(v.numeric_value),
-        CellValueType::Handle => Value::Object(
-            v.handle_value
-                .ok_or_else(|| invalid("empty field object cache"))?
-                .value(),
-        ),
+        // A null object (a lookup field's auxiliary value that names none) has
+        // nothing to point at: it is kept as an empty value.
+        CellValueType::Handle => match v.handle_value {
+            Some(handle) if handle.is_null() => Value::Empty,
+            Some(handle) => Value::Object(handle.value()),
+            None => return Err(invalid("empty field object cache")),
+        },
         _ => {
             return Err(invalid(&format!(
                 "attribute field has unsupported cached value type {:?}, raw {}, numeric {}",
@@ -305,13 +307,19 @@ pub(super) fn capture(
 pub(super) fn bind(graph: &mut Option<Graph>, ids: &HashMap<Handle, u64>) -> Result<(), Error> {
     if let Some(g) = graph {
         for r in &mut g.records {
-            for c in std::iter::once(&mut r.cache)
-                .chain(r.auxiliary_values.iter_mut().map(|a| &mut a.cache))
-            {
+            let mut caches = vec![(None, &mut r.cache)];
+            for a in &mut r.auxiliary_values {
+                caches.push((Some(a.key.as_str()), &mut a.cache));
+            }
+            for (key, c) in caches {
                 if let Value::Object(id) = &mut c.value {
-                    *id = *ids
-                        .get(&Handle::new(*id))
-                        .ok_or_else(|| invalid("field cache target is not represented natively"))?;
+                    let target = *id;
+                    *id = *ids.get(&Handle::new(target)).ok_or_else(|| {
+                        let slot = key.map_or(String::new(), |key| format!(" auxiliary {key}"));
+                        invalid(&format!(
+                            "field{slot} cache target {target:X} is not represented natively"
+                        ))
+                    })?;
                 }
             }
             for p in &mut r.code {

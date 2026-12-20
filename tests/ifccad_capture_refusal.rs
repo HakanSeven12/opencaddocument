@@ -54,3 +54,40 @@ fn mline_with_a_reactor_is_named_and_the_others_stay_preserved() {
     assert!(out.entity_ids.contains_key(&kept));
     assert!(loss_for(&out, "MLINE not preserved").contains("1 reactor(s)"));
 }
+
+/// A refused record the root only depends on (its MLINE style, with a reactor
+/// to a dictionary) keeps that root out and names the dependency; the export
+/// goes on and the MLINE on the standard style stays preserved (#47).
+#[test]
+fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
+    use opencaddocument::objects::{MLineStyle, ObjectType};
+    let mut source = Document::new();
+    let kept = source
+        .add_entity(EntityType::MLine(MLine::from_points(&[
+            Vector3::ZERO,
+            Vector3::new(4.0, 0.0, 0.0),
+        ])))
+        .unwrap();
+    let dictionary = source.header.acad_mlinestyle_dict_handle;
+    let style = source.allocate_handle();
+    let mut record = MLineStyle::standard();
+    record.handle = style;
+    record.owner = dictionary;
+    record.name = "REACTED".into();
+    source.objects.insert(style, ObjectType::MLineStyle(record));
+    if let Some(ObjectType::Dictionary(entries)) = source.objects.get_mut(&dictionary) {
+        entries.add_entry("REACTED", style);
+    }
+    source.add_object_reactor(style, dictionary);
+    let mut refused =
+        MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
+    refused.style_handle = Some(style);
+    refused.style_name = "REACTED".into();
+    source.add_entity(EntityType::MLine(refused)).unwrap();
+
+    let out = Ifccad.export_ifccad(&source).unwrap();
+    assert!(out.entity_ids.contains_key(&kept));
+    let loss = loss_for(&out, "MLINE not preserved");
+    assert!(loss.contains("dependency Object") && loss.contains("1 reactor(s)"), "{loss}");
+    assert!(out.drawing.preservation.is_some());
+}
