@@ -22,7 +22,9 @@ fn polyline_with_xdata_converts_natively_and_names_the_application() {
         .into_iter()
         .map(|(x, y)| Vertex2D::new(Vector3::new(x, y, 0.0)))
         .collect();
-    p.common.extended_data.add_record(ExtendedDataRecord::new("SURVEY_FEAT"));
+    p.common
+        .extended_data
+        .add_record(ExtendedDataRecord::new("SURVEY_FEAT"));
     source.add_entity(EntityType::Polyline2D(p)).unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
@@ -43,10 +45,8 @@ fn mline_with_a_reactor_is_named_and_the_others_stay_preserved() {
             Vector3::new(4.0, 0.0, 0.0),
         ])))
         .unwrap();
-    let mut refused = MLine::from_points(&[
-        Vector3::new(0.0, 2.0, 0.0),
-        Vector3::new(4.0, 2.0, 0.0),
-    ]);
+    let mut refused =
+        MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
     refused.common.reactors.push(kept);
     source.add_entity(EntityType::MLine(refused)).unwrap();
 

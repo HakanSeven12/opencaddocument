@@ -221,7 +221,8 @@ fn any_object_property_field_is_stored_with_its_target() {
         "Door A",
     );
     field.objects = vec![line];
-    d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field]).unwrap();
+    d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field])
+        .unwrap();
     let native = Ifccad.export_ifccad(&d).unwrap();
     let returned = Ifccad.import_ifccad(&native.drawing).unwrap();
     let again = Ifccad.export_ifccad(&returned.document).unwrap();
@@ -250,7 +251,8 @@ fn any_object_property_field_is_stored_with_its_target() {
 fn refused_evaluator_names_its_property_with_or_without_the_wrapper() {
     for code in ["%<\\AcSm SheetSet.Name>%", "\\AcSm SheetSet.Name"] {
         let (mut d, h, _) = field_drawing(false);
-        d.set_text_field(h, "%<\\_FldIdx 0>%", vec![NewField::new(code, "Set")]).unwrap();
+        d.set_text_field(h, "%<\\_FldIdx 0>%", vec![NewField::new(code, "Set")])
+            .unwrap();
         let error = Ifccad.export_ifccad(&d).unwrap_err().to_string();
         assert!(error.contains("AcSm (SheetSet.Name)"), "{code}: {error}");
     }

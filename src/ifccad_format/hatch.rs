@@ -69,7 +69,10 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
 
     // Floating noise grows with the coordinates: far from the origin a
     // loop's stored ends can miss each other by more than the default.
-    let largest = loops.iter().map(|l| magnitude(&l.boundary)).fold(0.0, f64::max);
+    let largest = loops
+        .iter()
+        .map(|l| magnitude(&l.boundary))
+        .fold(0.0, f64::max);
     let join_tolerance = DEFAULT_HATCH_JOIN_TOLERANCE.max(largest * 1e-12);
     for hatch_loop in &mut loops {
         if let HatchBoundary2::Edges(edges) = &mut hatch_loop.boundary {
@@ -161,8 +164,12 @@ fn shape(boundary: &HatchBoundary2, edge: Option<usize>) -> &'static str {
         HatchBoundary2::Edges(edges) => {
             let edge = edge.and_then(|i| edges.get(i));
             let sweep = match edge {
-                Some(HatchEdge2::CircularArc { sweep_parameter, .. }) => Some(*sweep_parameter),
-                Some(HatchEdge2::EllipticArc { sweep_parameter, .. }) => Some(*sweep_parameter),
+                Some(HatchEdge2::CircularArc {
+                    sweep_parameter, ..
+                }) => Some(*sweep_parameter),
+                Some(HatchEdge2::EllipticArc {
+                    sweep_parameter, ..
+                }) => Some(*sweep_parameter),
                 _ => None,
             };
             if sweep.is_some_and(|w| w == 0.0 || w.abs() >= TAU) {
@@ -225,7 +232,10 @@ fn ends(edge: &HatchEdge2) -> Option<([f64; 2], [f64; 2])> {
             radius: r,
             start_parameter: s,
             sweep_parameter: w,
-        } => Some((at(center, [1.0, 0.0], r, r, s), at(center, [1.0, 0.0], r, r, s + w))),
+        } => Some((
+            at(center, [1.0, 0.0], r, r, s),
+            at(center, [1.0, 0.0], r, r, s + w),
+        )),
         HatchEdge2::EllipticArc {
             center,
             x_axis,

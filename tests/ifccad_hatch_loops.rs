@@ -41,7 +41,11 @@ fn unordered_and_reversed_edges_are_chained() {
         ((10.0, 0.0), (10.0, 10.0)),
         ((0.0, 10.0), (0.0, 0.0)),
     ]);
-    assert!(hatch_losses(&square).is_empty(), "{:?}", hatch_losses(&square));
+    assert!(
+        hatch_losses(&square).is_empty(),
+        "{:?}",
+        hatch_losses(&square)
+    );
 }
 
 #[test]
@@ -64,5 +68,10 @@ fn a_real_gap_still_names_the_edge() {
         ((10.0, 10.0), (5.0, 10.0)),
     ]);
     let losses = hatch_losses(&open);
-    assert!(losses.iter().any(|m| m.contains("a line edge: join distance")), "{losses:?}");
+    assert!(
+        losses
+            .iter()
+            .any(|m| m.contains("a line edge: join distance")),
+        "{losses:?}"
+    );
 }
