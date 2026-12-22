@@ -88,9 +88,7 @@ pub(super) fn sources_in(
                 }
             }
             let mut record = BlockRecord::new(name.clone());
-            record.handle = document.allocate_handle();
-            record.block_entity_handle = document.allocate_handle();
-            record.block_end_handle = document.allocate_handle();
+            names.identities.own_block(document, &mut record);
             record.flags.is_xref = true;
             record.flags.is_xref_overlay = reference_type == IfccadXrefReferenceType::Overlay;
             record.xref_path = path.clone();

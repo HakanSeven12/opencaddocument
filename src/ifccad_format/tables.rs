@@ -52,6 +52,10 @@ pub(super) fn read(
         style.is_shape_file = true;
         style.font_file = file_sources::cad_path(source)?;
         style.handle = (names.identities).own(document, &identity::shape_file(&style.font_file));
+        // The drawing and a reference of it can draw from the same file.
+        if (document.text_styles.iter()).any(|other| other.handle == style.handle) {
+            style.handle = document.allocate_handle();
+        }
         let handle = style.handle;
         document.text_styles.add_allow_duplicate(style);
         names.symbols.insert(source.id, handle);
@@ -217,7 +221,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     for style in document
         .text_styles
         .iter()
-        .filter(|style| style.is_shape_file && !style.xref_dependent)
+        .filter(|style| style.is_shape_file)
     {
         let id = file_sources::register(
             writer,
@@ -229,7 +233,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     }
 
     for style in document.text_styles.iter() {
-        if style.is_shape_file || style.name.is_empty() || style.xref_dependent {
+        if style.is_shape_file || style.name.is_empty() {
             continue;
         }
         let font = font::font_from_cad_style(
@@ -273,9 +277,6 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
 
     // The template's continuous pattern (id 0) stands for the document's.
     for linetype in document.line_types.iter() {
-        if linetype.xref_dependent {
-            continue;
-        }
         let key = linetype.name.to_ascii_lowercase();
         if key == "bylayer" || key == "byblock" {
             continue;
@@ -374,56 +375,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     }
 
     for layer in document.layers.iter() {
-        if layer.flags.xref_dependent {
-            continue;
-        }
-        let line_pattern = match writer
-            .line_patterns
-            .get(&layer.line_type.to_ascii_lowercase())
-        {
-            Some(id) => *id,
-            None => {
-                writer.losses.located_loss(
-                    layer.handle,
-                    format!("the linetype of layer {}: not converted", layer.name),
-                );
-                writer
-                    .line_patterns
-                    .get("continuous")
-                    .copied()
-                    .unwrap_or(IfccadLinePatternId(0))
-            }
-        };
-        #[cfg(feature = "mline-pilot")]
-        let retained = writer
-            .roundtrip
-            .and_then(|context| context.layer_id(layer.handle));
-        #[cfg(not(feature = "mline-pilot"))]
-        let retained = None;
-        let id = match retained.or_else(|| writer.identities.id(Domain::Layer, layer.handle)) {
-            Some(id) => id,
-            None => writer.drawing.id_counters.allocate_layer_id()?,
-        };
-        writer.layers.insert(layer.name.to_ascii_lowercase(), id);
-        writer.drawing.layers.push(IfccadLayer {
-            id,
-            name: layer.name.clone(),
-            description: (!layer.description.is_empty()).then(|| layer.description.clone()),
-            visible: !layer.is_off(),
-            frozen: layer.is_frozen(),
-            locked: layer.is_locked(),
-            plottable: layer.is_plottable,
-            frozen_in_new_viewports: layer.flags.frozen_in_new_viewport,
-            appearance: IfccadLayerAppearance {
-                color: color_out(layer.color).unwrap_or(IfccadColor::Foreground),
-                opacity: match layer.transparency {
-                    Transparency::Explicit(amount) => 1.0 - f64::from(amount) / 255.0,
-                    _ => 1.0,
-                },
-                line_pattern,
-                line_weight: weight_out(layer.line_weight).unwrap_or(0.25),
-            },
-        });
+        layer_out(writer, layer)?;
     }
 
     for ucs in document.ucss.iter() {
@@ -542,6 +494,58 @@ fn frame_out(origin: Vector3, x: Vector3, y: Vector3) -> Option<CoordinateFrame3
         kernel(y),
     )
     .ok()
+}
+
+/// Add `layer` to the drawing and return its id there.
+pub(super) fn layer_out(writer: &mut Writer, layer: &Layer) -> Result<u64, Error> {
+    let line_pattern = match writer
+        .line_patterns
+        .get(&layer.line_type.to_ascii_lowercase())
+    {
+        Some(id) => *id,
+        None => {
+            writer.losses.located_loss(
+                layer.handle,
+                format!("the linetype of layer {}: not converted", layer.name),
+            );
+            writer
+                .line_patterns
+                .get("continuous")
+                .copied()
+                .unwrap_or(IfccadLinePatternId(0))
+        }
+    };
+    #[cfg(feature = "mline-pilot")]
+    let retained = writer
+        .roundtrip
+        .and_then(|context| context.layer_id(layer.handle));
+    #[cfg(not(feature = "mline-pilot"))]
+    let retained = None;
+    let id = match retained.or_else(|| writer.identities.id(Domain::Layer, layer.handle)) {
+        Some(id) => id,
+        None => writer.drawing.id_counters.allocate_layer_id()?,
+    };
+    writer.layers.insert(layer.name.to_ascii_lowercase(), id);
+    writer.drawing.layers.push(IfccadLayer {
+        id,
+        name: layer.name.clone(),
+        description: (!layer.description.is_empty()).then(|| layer.description.clone()),
+        visible: !layer.is_off(),
+        frozen: layer.is_frozen(),
+        locked: layer.is_locked(),
+        plottable: layer.is_plottable,
+        frozen_in_new_viewports: layer.flags.frozen_in_new_viewport,
+        appearance: IfccadLayerAppearance {
+            color: color_out(layer.color).unwrap_or(IfccadColor::Foreground),
+            opacity: match layer.transparency {
+                Transparency::Explicit(amount) => 1.0 - f64::from(amount) / 255.0,
+                _ => 1.0,
+            },
+            line_pattern,
+            line_weight: weight_out(layer.line_weight).unwrap_or(0.25),
+        },
+    });
+    Ok(id)
 }
 
 /// PDMODE and PDSIZE.

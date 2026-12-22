@@ -121,12 +121,13 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     }
 
     for vport in document.vports.iter() {
-        if !vport.name.eq_ignore_ascii_case("*Active") {
-            writer.losses.note(format!("window layout {}", vport.name));
-            continue;
-        }
-        let Some(window) = model_window_out(vport, writer) else {
-            writer.losses.note("a model window");
+        // Saved layouts, and windows IFCCAD has no form for, stay CAD records.
+        let is_active = vport.name.eq_ignore_ascii_case("*Active");
+        let window = is_active.then(|| model_window_out(vport, writer)).flatten();
+        let Some(window) = window else {
+            if vport.handle.is_null() {
+                writer.losses.note(format!("window layout {}", vport.name));
+            }
             continue;
         };
         writer.model_window_handles.insert(vport.handle, window.id);
@@ -741,7 +742,7 @@ pub(super) fn finish(
         }
     }
 
-    if !drawing.model_windows.is_empty() {
+    if !drawing.model_windows.is_empty() || records::has_active_window(drawing) {
         let active = drawing
             .model_view_state
             .as_ref()

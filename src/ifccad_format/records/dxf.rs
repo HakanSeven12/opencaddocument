@@ -5,6 +5,7 @@
 
 use super::*;
 use acadrust::objects::SortEntitiesTable;
+use acadrust::tables::VPort;
 use std::io::Cursor;
 
 /// Header variables IFCCAD holds itself, or that describe the file rather
@@ -304,6 +305,23 @@ fn is_amended(section: &str, record: &[(i32, &str)]) -> bool {
     }
 }
 
+/// The windows of the model that are no window of the drawing in use, whole.
+pub(super) fn windows(
+    document: &Document,
+    handles: &HashSet<Handle>,
+) -> Result<Vec<(Handle, Lines)>, Error> {
+    if handles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut part = document.clone().snapshot_structure();
+    part.objects.clear();
+    let text = write(&part)?;
+    Ok(table_records(&sections(&text))
+        .filter(|(handle, record)| record[0].1 == WINDOW && handles.contains(handle))
+        .map(|(handle, record)| (handle, lines(own_pairs(record))))
+        .collect())
+}
+
 /// One record of a table, one style or one viewport: the pairs between two
 /// groups 0.
 fn table_records<'a, 'b>(
@@ -364,6 +382,9 @@ fn same(code: i32, a: &str, b: &str) -> bool {
 /// Marks an object inside another, such as the columns of a text, the way 100
 /// marks a subclass.
 const EMBEDDED: i32 = 101;
+
+/// A window of the model, or one of a layout of windows saved by name.
+pub(super) const WINDOW: &str = "VPORT";
 
 /// A group by the subclass it stands in and its code.
 type Key<'a> = (&'a str, i32);
@@ -828,6 +849,23 @@ pub(super) fn amend(
             layer.material = own.material;
         }
     }
+    // DXF says that an entry came with a reference, and not with which.
+    macro_rules! keep {
+        ($($table:ident.$field:ident),*) => { $(
+            for entry in read.$table.iter_mut() {
+                if let Some(own) = document.$table.get(&entry.name) {
+                    entry.$field = own.$field;
+                }
+            }
+        )* };
+    }
+    keep!(
+        layers.xref_block_record_handle,
+        line_types.xref_block_record_handle,
+        text_styles.xref_block_record_handle,
+        dim_styles.xref_handle,
+        ucss.xref_handle
+    );
     take!(layers, line_types, text_styles, dim_styles, ucss);
     // Windows share one name, so each is found by its handle.
     for window in document.vports.iter_mut() {
@@ -922,6 +960,14 @@ impl Spelled {
         self.document.objects.remove(&handle)
     }
 
+    pub(super) fn take_window(&mut self, handle: Handle) -> Option<VPort> {
+        if !self.left.remove(&handle) {
+            return None;
+        }
+        let mut windows = self.document.vports.iter();
+        windows.find(|window| window.handle == handle).cloned()
+    }
+
     pub(super) fn take_entity(&mut self, handle: Handle) -> Option<EntityType> {
         if !self.left.remove(&handle) {
             return None;
@@ -934,14 +980,25 @@ impl Spelled {
 pub(super) fn read_records<'a>(
     records: impl Iterator<Item = Written<'a>>,
 ) -> Result<Option<Spelled>, Error> {
-    let (entities, objects): (Vec<_>, Vec<_>) = records.partition(|record| record.is_entity);
-    if entities.is_empty() && objects.is_empty() {
+    let (windows, records): (Vec<_>, Vec<_>) = records.partition(|record| record.kind == WINDOW);
+    let (entities, objects): (Vec<_>, Vec<_>) =
+        (records.into_iter()).partition(|record| record.is_entity);
+    if windows.is_empty() && entities.is_empty() && objects.is_empty() {
         return Ok(None);
     }
     let mut text = String::new();
     section(&mut text, "HEADER", |text| {
         group(text, 9, "$ACADVER");
         group(text, 1, "AC1032");
+    });
+    section(&mut text, "TABLES", |text| {
+        group(text, 0, "TABLE");
+        group(text, 2, WINDOW);
+        group(text, 70, &windows.len().to_string());
+        for record in &windows {
+            record.write(text);
+        }
+        group(text, 0, "ENDTAB");
     });
     section(&mut text, "ENTITIES", |text| {
         for record in &entities {
@@ -957,6 +1014,7 @@ pub(super) fn read_records<'a>(
     let handles = entities
         .iter()
         .chain(&objects)
+        .chain(&windows)
         .map(|record| record.handle)
         .collect();
     Ok(Some(Spelled::new(read(text)?, handles)))

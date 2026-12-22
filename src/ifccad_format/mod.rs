@@ -16,7 +16,7 @@ use acadrust::entities::{
     Arc, Block, BlockEnd, Circle, Ellipse, EntityCommon, Insert, Line, LwPolyline, LwVertex, Point,
     Polyline3D, Solid, Text, TextHorizontalAlignment, TextVerticalAlignment,
 };
-use acadrust::tables::BlockRecord;
+use acadrust::tables::{BlockRecord, Layer};
 use acadrust::types::{Color, Handle, LineWeight, Matrix3, Transparency, Vector2, Vector3};
 use acadrust::EntityType;
 use ifccad::text::{
@@ -858,7 +858,7 @@ fn structure_in<'a>(
             names
                 .identities
                 .place(&mut document, identity::Domain::Block, block.id, None);
-        let name = format!("BLOCK_RECORD/{}", block.name);
+        let name = format!("{}{}", identity::BLOCK, block.name);
         record.block_entity_handle =
             (names.identities).own(&mut document, &format!("{name}/BLOCK"));
         record.block_end_handle = (names.identities).own(&mut document, &format!("{name}/ENDBLK"));
@@ -1346,23 +1346,9 @@ impl Writer<'_> {
         }
         let layer_id = match self.layers.get(&common.layer.to_ascii_lowercase()) {
             Some(id) => *id,
-            None => {
-                if self
-                    .document
-                    .layers
-                    .get(&common.layer)
-                    .is_some_and(|layer| layer.flags.xref_dependent)
-                {
-                    self.losses.located_loss(
-                        common.handle,
-                        format!(
-                            "local entity uses external dependent layer {}",
-                            common.layer
-                        ),
-                    );
-                }
-                self.layers.get("0").copied().unwrap_or(0)
-            }
+            None if common.layer.is_empty() => self.layers.get("0").copied().unwrap_or(0),
+            // A name without a layer means a layer as every new one is.
+            None => tables::layer_out(self, &Layer::new(common.layer.clone()))?,
         };
         let id = self.entity_id(common.handle)?;
         if let EntityType::Hatch(hatch) = entity {

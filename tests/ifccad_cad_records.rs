@@ -15,9 +15,9 @@ use opencaddocument::entities::{
 use opencaddocument::objects::{
     Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
 };
-use opencaddocument::tables::{BlockRecord, Layer, TextStyle};
+use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, VPort};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
-use opencaddocument::{Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
+use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
 use std::collections::BTreeMap;
 
 fn save(document: &Document) -> IfccadDocument {
@@ -705,4 +705,117 @@ fn looks_filters_and_settings_ifccad_has_no_word_for_come_back() {
     ));
     // Every dimension variable is the drawing's own, also one at its default.
     assert_eq!(opened.header.dxf_dim_variables, None);
+}
+
+/// A drawing with the reference "plan" attached, the way a program that keeps
+/// what the user changed of its layers saves it.
+fn with_reference() -> (Document, Handle) {
+    let mut document = Document::new();
+    let mut record = BlockRecord::new("plan");
+    record.handle = document.allocate_handle();
+    record.flags.is_xref = true;
+    record.explodable = false;
+    record.xref_path = r"C:Refs\plan.dwg".into();
+    let reference = record.handle;
+    document.block_records.add(record).unwrap();
+    let insert = Insert::new("plan", Vector3::ZERO);
+    document.add_entity(EntityType::Insert(insert)).unwrap();
+
+    let mut style = TextStyle::new("plan|Letters");
+    style.handle = document.allocate_handle();
+    style.xref_dependent = true;
+    style.xref_block_record_handle = reference;
+    document.text_styles.add(style).unwrap();
+    let mut shapes = TextStyle::new("");
+    shapes.handle = document.allocate_handle();
+    shapes.is_shape_file = true;
+    shapes.font_file = "ltypeshp.shx".into();
+    shapes.xref_dependent = true;
+    shapes.xref_block_record_handle = reference;
+    document.text_styles.add_allow_duplicate(shapes);
+    (document.add_xref_linetype("plan", &LineType::dashed())).unwrap();
+    let mut walls = Layer::new("Walls");
+    walls.line_type = "Dashed".into();
+    walls.color = Color::from_index(30);
+    walls.flags.off = true;
+    walls.flags.locked = true;
+    document.add_xref_layer("plan", "Walls", &walls).unwrap();
+    (document, reference)
+}
+
+#[test]
+fn what_a_user_changed_of_the_layers_of_a_reference_comes_back() {
+    let (mut document, reference) = with_reference();
+    document.set_object_xdata_record(reference, data("OPENINFRA_ID"));
+    let mut local = line(3.0);
+    local.common_mut().layer = "plan|Walls".into();
+    let local = document.add_entity(local).unwrap();
+    let mut stray = line(4.0);
+    stray.common_mut().layer = "Nowhere".into();
+    let stray = document.add_entity(stray).unwrap();
+    let mut earlier = document;
+    for _ in 0..2 {
+        let opened = open(&save(&earlier));
+        let block = |document: &Document| document.block_records.get("plan").unwrap().clone();
+        let expected = BlockRecord {
+            block_entity_handle: block(&opened).block_entity_handle,
+            block_end_handle: block(&opened).block_end_handle,
+            insert_handles: block(&opened).insert_handles,
+            ..block(&earlier)
+        };
+        assert_eq!(block(&opened), expected);
+        let kept = opened.object_xdata(reference).unwrap();
+        assert_eq!(kept.get_record("OPENINFRA_ID"), Some(&data("OPENINFRA_ID")));
+        let name = "plan|Walls";
+        assert_eq!(opened.layers.get(name), earlier.layers.get(name));
+        let name = "plan|Dashed";
+        assert_eq!(opened.line_types.get(name), earlier.line_types.get(name));
+        let styles = |document: &Document| -> Vec<TextStyle> {
+            let styles = document.text_styles.iter();
+            styles.filter(|s| s.xref_dependent).cloned().collect()
+        };
+        assert_eq!(styles(&opened).len(), 2);
+        for style in styles(&opened) {
+            let kept = styles(&earlier)
+                .into_iter()
+                .find(|s| s.handle == style.handle);
+            assert_eq!(Some(&style.font_file), kept.as_ref().map(|s| &s.font_file));
+            assert_eq!(style.xref_block_record_handle, reference);
+        }
+        let layer = |handle| opened.get_entity(handle).unwrap().common().layer.clone();
+        assert_eq!([layer(local), layer(stray)], ["plan|Walls", "Nowhere"]);
+        assert!(opened.layers.contains("Nowhere"));
+        earlier = opened;
+    }
+}
+
+#[test]
+fn window_layouts_saved_by_name_come_back() {
+    let mut document = Document::new();
+    for (left, twist) in [(0.0, 0.25), (0.5, 0.0)] {
+        let mut window = VPort::new("Two sides");
+        window.handle = document.allocate_handle();
+        window.lower_left = Vector2::new(left, 0.0);
+        window.upper_right = Vector2::new(left + 0.5, 1.0);
+        window.view_center = Vector2::new(155_000.5, 463_000.25);
+        window.view_height = 120.0;
+        window.view_twist = twist;
+        window.grid_on = true;
+        document.vports.add_allow_duplicate(window);
+    }
+    let named = |document: &Document| -> Vec<VPort> {
+        let windows = document.vports.iter();
+        windows.filter(|w| w.name == "Two sides").cloned().collect()
+    };
+    let first = named(&document)[0].handle;
+    document.set_object_xdata_record(first, data("OPENINFRA_VIEW"));
+    let mut opened = open(&save(&document));
+    opened = open(&save(&opened));
+    assert_eq!(named(&opened), named(&document));
+    assert_eq!(opened.vports.len(), document.vports.len());
+    let kept = opened.object_xdata(first).unwrap();
+    assert_eq!(
+        kept.get_record("OPENINFRA_VIEW"),
+        Some(&data("OPENINFRA_VIEW"))
+    );
 }

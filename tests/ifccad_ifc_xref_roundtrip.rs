@@ -60,7 +60,7 @@ fn saved_v3_dxf_can_pass_through_native_formats_and_both_physical_cad_formats() 
     let cbor = encode_ifccad_cbor_document(json_read.document()).unwrap();
     let cbor_read = load_ifccad_cbor_bytes(cbor.bytes(), Default::default()).unwrap();
     let cad = Ifccad.import_ifccad(cbor_read.document()).unwrap().document;
-    assert_ne!(xref_block(&cad), original_block);
+    assert_eq!(xref_block(&cad), original_block);
     for format in [&Dwg as &dyn Format, &Dxf] {
         let (bytes, _) = format.write(&cad).unwrap();
         let (decoded, _) = format.read(&bytes).unwrap();

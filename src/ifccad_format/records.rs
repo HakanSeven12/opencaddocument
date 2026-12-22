@@ -211,13 +211,20 @@ pub(super) fn ids(drawing: &IfccadDocument) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// Whether a child of the drawing is a table entry IFCCAD has no id for, such
-/// as the line type "ByBlock", or a dictionary it holds in another way, under
+/// as the line type "ByBlock" or the block of a reference to a file, or a dictionary it holds in another way, under
 /// the name [`identity::named_records`] has.
 fn is_row(name: &str) -> bool {
     let name = entry_name(name);
-    ["LTYPE/", "STYLE/", "SHAPE/", "APPID/", "DIMSTYLE/"]
-        .iter()
-        .any(|table| name.starts_with(table))
+    [
+        "LTYPE/",
+        "STYLE/",
+        "SHAPE/",
+        "APPID/",
+        "DIMSTYLE/",
+        identity::BLOCK,
+    ]
+    .iter()
+    .any(|table| name.starts_with(table))
         || (name.strip_prefix("OBJECT/"))
             .is_some_and(|name| is_one_of(&CONVERTED_DICTIONARIES, name))
 }
@@ -590,11 +597,29 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             export.link(&prefix, name, path);
         }
     }
+    let mut said: HashMap<Handle, Lines> = properties::row_lines(document).collect();
+    for (handle, path) in &paths {
+        if let Some(lines) = said.remove(handle) {
+            export.set(path, PROPERTIES, json!(lines));
+        }
+    }
+    // What hangs on a reference to an IFC file IFCCAD holds itself.
+    let references: HashSet<Handle> = (document.block_records.iter())
+        .filter(|record| record.flags.is_xref || record.flags.is_xref_overlay)
+        .filter(|record| !ifc_xref::is_ifc_path(&record.xref_path))
+        .map(|record| record.handle)
+        .collect();
+    let mut rows = HashMap::new();
     for (name, handle) in identity::named_records(document) {
-        if !is_row(&name) || paths.contains_key(&handle) {
+        let is_left_out = name.starts_with(identity::BLOCK) && !references.contains(&handle);
+        if !is_row(&name) || is_left_out || paths.contains_key(&handle) {
             continue;
         }
+        rows.insert(handle, child_name(&name));
         let path = export.path(handle);
+        if let Some(lines) = said.remove(&handle) {
+            export.set(&path, PROPERTIES, json!(lines));
+        }
         export.data(&path, handle, None, false);
         // What a dictionary owns is what it lists.
         if !name.starts_with("OBJECT/") {
@@ -603,6 +628,18 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         if export.holds(&path) {
             export.link(&prefix, &child_name(&name), path);
         }
+    }
+    let windows: HashSet<Handle> = (document.vports.iter())
+        .map(|window| window.handle)
+        .filter(|handle| !handle.is_null() && !paths.contains_key(handle))
+        .collect();
+    for (handle, lines) in dxf::windows(document, &windows)? {
+        let path = export.path(handle);
+        export.set(&path, TYPE, json!(dxf::WINDOW));
+        export.set(&path, VALUES, json!(lines));
+        export.data(&path, handle, None, false);
+        export.owned_by(&path, handle);
+        export.link(&prefix, &format!("window{}", handle.value()), path);
     }
     if !document.file_dependencies.is_empty() {
         let files = document.file_dependencies.iter().flat_map(file_lines);
@@ -636,14 +673,6 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             if scale.name != *name {
                 let path = format!("{prefix}/annotationScale/{}", id.0);
                 export.set(&path, ENTRY, json!(name));
-            }
-        }
-    }
-    for layer in document.layers.iter() {
-        if let Some(id) = writer.layers.get(&layer.name.to_ascii_lowercase()) {
-            let lines = properties::layer_lines(layer);
-            if !lines.is_empty() {
-                export.set(&format!("{prefix}/layer/{id}"), PROPERTIES, json!(lines));
             }
         }
     }
@@ -732,7 +761,13 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             let node = writer.drawing.ifcx.nodes.entry(layout.clone()).or_default();
             (node.children).insert(LAYOUT_SHEET.to_owned(), Some(paths[&handle].clone()));
         }
-        if let Some(path) = paths.get(&handle) {
+        let row = rows.remove(&handle).map(|name| {
+            let path = record_path(writer.drawing.drawing_id, handle);
+            let node = (writer.drawing.ifcx.nodes.entry(prefix.clone())).or_default();
+            node.children.insert(name, Some(path.clone()));
+            path
+        });
+        if let Some(path) = paths.get(&handle).or(row.as_ref()) {
             set(&mut writer.drawing, path, VALUES, values);
             set(&mut writer.drawing, path, INSTEAD_OF, instead_of);
             writer.losses.retract(handle);
@@ -1426,6 +1461,19 @@ pub(super) fn scale_entry(drawing: &IfccadDocument, id: u64) -> Option<&str> {
     (drawing.ifcx.nodes.get(&path)?.attributes.get(ENTRY)?).as_str()
 }
 
+fn is_window(node: &IfcxNode) -> bool {
+    node.attributes.get(TYPE).and_then(Value::as_str) == Some(dxf::WINDOW)
+}
+
+/// Whether a window the drawing is seen in is held as a CAD record.
+pub(super) fn has_active_window(drawing: &IfccadDocument) -> bool {
+    let is_active = |(code, name): (i32, &str)| code == 2 && name.eq_ignore_ascii_case("*Active");
+    (drawing.ifcx.nodes.values())
+        .filter(|node| is_window(node))
+        .filter_map(|node| pairs(node.attributes.get(VALUES)?))
+        .any(|pairs| pairs.into_iter().any(is_active))
+}
+
 /// The applications the document had registered.
 pub(super) fn applications(drawing: &IfccadDocument) -> impl Iterator<Item = &str> {
     (named_handles(drawing).into_iter()).filter_map(|(name, _)| name.strip_prefix("APPID/"))
@@ -1684,6 +1732,7 @@ pub(super) fn import(
             };
             let name = entry_name(name);
             if let Some(handle) = rows.get(&name.to_lowercase()) {
+                residues.extend(residue(&nodes[path]).map(|residue| (*handle, residue)));
                 import.data(document, path, *handle);
                 import.owned(document, &nodes[path]);
             } else {
@@ -1945,9 +1994,7 @@ impl<'a> Import<'a> {
         if let Some(lines) = node.attributes.get(PROPERTIES) {
             let read = match self.common_mut(document, handle) {
                 Some(common) => properties::read(lines, common),
-                None => (document.layers.iter_mut())
-                    .find(|layer| layer.handle == handle)
-                    .and_then(|layer| properties::read_layer(lines, layer)),
+                None => properties::read_row(document, handle, lines),
             };
             if read.is_none() {
                 self.losses.note("malformed entity properties");
@@ -2139,6 +2186,18 @@ impl<'a> Import<'a> {
         Some(handle)
     }
 
+    /// A window of the model IFCCAD has no form for.
+    fn window(&mut self, document: &mut Document, node: &'a IfcxNode, path: &'a str, id: Handle) {
+        let window = (self.spelled.iter_mut()).find_map(|read| read.take_window(id));
+        let Some(window) = window else {
+            self.losses.note(dxf::WINDOW);
+            return;
+        };
+        document.vports.add_allow_duplicate(window);
+        self.owned(document, node);
+        self.data(document, path, id);
+    }
+
     /// The records an object owns outside any dictionary.
     fn owned(&mut self, document: &mut Document, node: &'a IfcxNode) {
         for (name, path) in &node.children {
@@ -2146,6 +2205,10 @@ impl<'a> Import<'a> {
                 continue;
             };
             let node = &self.nodes[path];
+            if is_window(node) {
+                self.window(document, node, path, Handle::new(id));
+                continue;
+            }
             let is_place = [EXTENSION, LAYOUT_BLOCK, LAYOUT_SHEET].contains(&name.as_str())
                 || is_table(name)
                 || is_row(name);

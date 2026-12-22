@@ -3,7 +3,6 @@
 
 use super::*;
 use acadrust::entities::R12EntityMetadata;
-use acadrust::tables::Layer;
 use acadrust::types::LineWeight;
 
 const MATERIAL: &str = "material";
@@ -19,6 +18,7 @@ const CHILD_VIEWPORT: &str = "childViewport";
 const BY_BLOCK: &str = "byBlock";
 const DEFAULT: &str = "default";
 const NONE: &str = "none";
+const REFERENCE: &str = "externalReference";
 
 fn number(viewport: Option<u16>) -> String {
     viewport.map_or_else(|| NONE.to_owned(), |number| number.to_string())
@@ -61,21 +61,67 @@ pub(super) fn lines(common: &EntityCommon) -> Lines {
     lines
 }
 
-pub(super) fn layer_lines(layer: &Layer) -> Lines {
-    match layer.material.is_null() {
-        true => Lines::new(),
-        false => vec![MATERIAL.to_owned(), handle_text(layer.material)],
-    }
+/// What an entry of a table refers to that IFCCAD has no word for: the
+/// material of a layer, and the external reference an entry came with.
+pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Lines)> + '_ {
+    let none = Handle::NULL;
+    let layers = (document.layers.iter())
+        .map(move |row| (row.handle, row.material, row.xref_block_record_handle));
+    let patterns = (document.line_types.iter())
+        .map(move |row| (row.handle, none, row.xref_block_record_handle));
+    let texts = (document.text_styles.iter())
+        .map(move |row| (row.handle, none, row.xref_block_record_handle));
+    let dimensions =
+        (document.dim_styles.iter()).map(move |row| (row.handle, none, row.xref_handle));
+    let systems = (document.ucss.iter()).map(move |row| (row.handle, none, row.xref_handle));
+    let rows = (layers.chain(patterns).chain(texts)).chain(dimensions.chain(systems));
+    rows.filter_map(|(handle, material, reference)| {
+        let lines: Lines = [(MATERIAL, material), (REFERENCE, reference)]
+            .into_iter()
+            .filter(|(_, handle)| !handle.is_null())
+            .flat_map(|(name, handle)| [name.to_owned(), handle_text(handle)])
+            .collect();
+        (!lines.is_empty()).then_some((handle, lines))
+    })
 }
 
-pub(super) fn read_layer(lines: &Value, layer: &mut Layer) -> Option<()> {
-    match lines.as_array()?.as_slice() {
-        [name, handle] if name == MATERIAL => {
-            layer.material = parse_handle(handle.as_str()?)?;
-            Some(())
+pub(super) fn read_row(document: &mut Document, handle: Handle, lines: &Value) -> Option<()> {
+    let (pairs, []) = lines.as_array()?.as_chunks::<2>() else {
+        return None;
+    };
+    for [name, value] in pairs {
+        let value = parse_handle(value.as_str()?)?;
+        match name.as_str()? {
+            MATERIAL => (document.layers.iter_mut())
+                .find(|row| row.handle == handle)
+                .map(|row| row.material = value)?,
+            REFERENCE => {
+                *reference_mut(document, handle)? = value;
+                // IFCCAD holds the file of shapes, and no style that names it.
+                (document.text_styles.iter_mut())
+                    .filter(|row| row.handle == handle && row.is_shape_file)
+                    .for_each(|row| row.xref_dependent = true);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    Some(())
+}
+
+/// Where the table entry at `handle` says which external reference it came with.
+fn reference_mut(document: &mut Document, handle: Handle) -> Option<&mut Handle> {
+    let document = &mut **document;
+    let layers =
+        (document.layers.iter_mut()).map(|row| (row.handle, &mut row.xref_block_record_handle));
+    let patterns =
+        (document.line_types.iter_mut()).map(|row| (row.handle, &mut row.xref_block_record_handle));
+    let texts = (document.text_styles.iter_mut())
+        .map(|row| (row.handle, &mut row.xref_block_record_handle));
+    let dimensions = (document.dim_styles.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
+    let systems = (document.ucss.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
+    (layers.chain(patterns).chain(texts))
+        .chain(dimensions.chain(systems))
+        .find_map(|(row, reference)| (row == handle).then_some(reference))
 }
 
 /// Take over the properties in `lines`; `None` when they are malformed.

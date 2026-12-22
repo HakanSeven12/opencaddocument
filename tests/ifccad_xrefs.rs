@@ -103,7 +103,8 @@ fn loaded_xref_is_never_flattened_into_native_model() {
         .export_ifccad_preserving(&imported.document, &mut context)
         .unwrap();
     assert!(back.drawing.blocks.is_empty());
-    assert!(!back.drawing.layers.iter().any(|l| l.name.contains('|')));
+    let of_source = |l: &&IfccadLayer| l.name == "grondplan|SOURCE";
+    assert_eq!(back.drawing.layers.iter().filter(of_source).count(), 1);
     assert_eq!(back.drawing.model.entities.len(), 1);
     assert_eq!(back.drawing.external_sources, d.external_sources);
     let mut local = entities::Line::from_coords(0., 0., 0., 1., 0., 0.);
@@ -115,10 +116,10 @@ fn loaded_xref_is_never_flattened_into_native_model() {
     let with_local = Ifccad
         .export_ifccad_preserving(&imported.document, &mut context)
         .unwrap();
-    assert!(with_local
-        .losses
-        .iter()
-        .any(|loss| loss.message.contains("external dependent layer")));
+    assert!(with_local.losses.is_empty(), "{:?}", with_local.losses);
+    let layer = with_local.drawing.layers.iter().find(of_source).unwrap();
+    let local = with_local.drawing.model.entities.last().unwrap();
+    assert_eq!(local.as_native().unwrap().layer_id, layer.id);
 }
 
 #[test]

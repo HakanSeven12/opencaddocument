@@ -6,7 +6,7 @@
 
 use super::*;
 use acadrust::objects::ObjectType;
-use acadrust::tables::AppId;
+use acadrust::tables::{AppId, BlockRecord};
 use std::collections::HashSet;
 
 /// Handles below this belong to the tables of a new document. A drawing that
@@ -15,6 +15,7 @@ const FIRST_HANDLE: u64 = 0x10;
 /// What [`named_records`] calls the tables and the dictionary of all objects.
 const TABLE: &str = "TABLE/";
 const ROOT: &str = "ROOT";
+pub(super) const BLOCK: &str = "BLOCK_RECORD/";
 /// Numbers from here on would leave the document no room to number new objects.
 const HANDLE_LIMIT: u64 = 1 << 63;
 
@@ -114,6 +115,14 @@ impl Identities {
             Some(handle) => *handle,
             None => document.allocate_handle(),
         }
+    }
+
+    /// Give a block IFCCAD holds as a reference to a file the handles it had.
+    pub(super) fn own_block(&self, document: &mut Document, record: &mut BlockRecord) {
+        let name = format!("{BLOCK}{}", record.name);
+        record.handle = self.own(document, &name);
+        record.block_entity_handle = self.own(document, &format!("{name}/BLOCK"));
+        record.block_end_handle = self.own(document, &format!("{name}/ENDBLK"));
     }
 
     /// A new document, with the records it starts with under the handles they
@@ -495,7 +504,11 @@ pub(super) fn named_records(document: &Document) -> Vec<(String, Handle)> {
                 add(format!("{name}/VIEWPORT"), sheet.unwrap_or_default());
                 name
             }
-            _ => format!("BLOCK_RECORD/{}", block.name),
+            _ => {
+                let name = format!("{BLOCK}{}", block.name);
+                add(name.clone(), block.handle);
+                name
+            }
         };
         add(format!("{name}/BLOCK"), block.block_entity_handle);
         add(format!("{name}/ENDBLK"), block.block_end_handle);

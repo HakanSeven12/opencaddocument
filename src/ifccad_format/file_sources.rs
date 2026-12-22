@@ -442,7 +442,8 @@ pub fn cad_path(source: &Source) -> Result<String, Error> {
         let literal = !first.contains(':')
             || (first.len() == 2
                 && first.as_bytes()[0].is_ascii_alphabetic()
-                && first.as_bytes()[1] == b':');
+                && first.as_bytes()[1] == b':')
+            || external_sources::is_from_drive_folder(first);
         if literal
             && external_sources::external_source_location_from_cad_path(spelling)
                 .is_ok_and(|location| location == source.location)
