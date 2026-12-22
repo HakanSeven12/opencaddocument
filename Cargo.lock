@@ -502,8 +502,8 @@ dependencies = [
 
 [[package]]
 name = "ifccad"
-version = "2026.50.0"
-source = "git+https://github.com/OpenAEC-Foundation/ifccad.git?rev=09cbd01eda99254665c714afe252366483751b2d#09cbd01eda99254665c714afe252366483751b2d"
+version = "2026.51.0"
+source = "git+https://github.com/OpenAEC-Foundation/ifccad.git?rev=e2630d9eadb90868bf44c473d4c53a556a5bf080#e2630d9eadb90868bf44c473d4c53a556a5bf080"
 dependencies = [
  "base64",
  "fpmath",
@@ -783,6 +783,7 @@ name = "opencaddocument"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "base64",
  "ifccad",
  "num-rational",
  "num-traits",

@@ -192,7 +192,10 @@ pub(super) fn children_out(
             .layers
             .get(&a.common.layer.to_ascii_lowercase())
             .ok_or_else(|| annotation::invalid("unresolved attribute layer"))?;
-        let id = w.drawing.id_counters.allocate_entity_id()?;
+        let id = match w.identities.id(Domain::Entity, a.common.handle) {
+            Some(id) => id,
+            None => w.drawing.id_counters.allocate_entity_id()?,
+        };
         if !a.common.handle.is_null() {
             w.entity_ids.insert(a.common.handle, id);
         }
@@ -324,7 +327,7 @@ pub(super) fn children_in(
             losses.note(format!("attribute {} omitted", a.id));
             continue;
         };
-        v.common.handle = doc.allocate_handle();
+        v.common.handle = names.identities.place(doc, Domain::Entity, a.id, None);
         v.common.owner_handle = handle;
         v.common.layer = names
             .layers

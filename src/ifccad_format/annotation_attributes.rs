@@ -173,7 +173,7 @@ pub(super) fn export(
         )),
     })?;
     if omitted_extents {
-        w.losses.note("attribute MText context layout-extents cache omitted; saved rectangle/columns retained");
+        w.losses.remark("attribute MText context layout-extents cache omitted; saved rectangle/columns retained");
     }
     Ok(out)
 }

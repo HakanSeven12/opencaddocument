@@ -430,6 +430,7 @@ pub(super) fn tolerance_in(
 }
 pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
     let ids = &writer.entity_ids;
+    let sources: HashMap<_, _> = ids.iter().map(|(handle, id)| (*id, *handle)).collect();
     let targets: HashMap<_, _> = writer
         .document
         .entities()
@@ -457,9 +458,7 @@ pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
         let IfccadEntity::Native(entity) = entity else {
             continue;
         };
-        let source = ids
-            .iter()
-            .find_map(|(handle, id)| (*id == entity.id).then_some(handle));
+        let source = sources.get(&entity.id);
         match &mut entity.kind {
             IfccadEntityKind::Leader(leader) => {
                 if let Some(target) = source.and_then(|h| targets.get(h)) {

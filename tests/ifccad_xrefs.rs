@@ -136,7 +136,7 @@ fn source_without_insert_is_retained_and_deletion_does_not_reuse_id() {
 }
 
 #[test]
-fn unsupported_cad_attachment_variants_are_explicit_losses() {
+fn attachments_ifccad_has_no_form_for_come_back_as_they_were() {
     for (rows, columns) in [(2, 1), (1, 2)] {
         let imported = Ifccad.import_ifccad(&drawing()).unwrap();
         let mut cad = imported.document;
@@ -148,11 +148,13 @@ fn unsupported_cad_attachment_variants_are_explicit_losses() {
         insert.column_count = columns;
 
         let out = Ifccad.export_ifccad(&cad).unwrap();
-        assert!(
-            out.losses.iter().any(|l| l.message.contains("XREF")),
-            "array {rows}x{columns}: {:?}",
-            out.losses
-        );
+        let back = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+        let Some(EntityType::Insert(insert)) = back.get_entity(handle) else {
+            panic!("array {rows}x{columns}: {:?}", out.losses)
+        };
+        assert_eq!((insert.row_count, insert.column_count), (rows, columns));
+        let definition = back.block_records.get(&insert.block_name).unwrap();
+        assert!(!definition.xref_path.is_empty());
         assert!(!out
             .drawing
             .model
@@ -224,19 +226,18 @@ fn explicit_path_edit_and_undo_keep_source_id_and_original_uri_spelling() {
 }
 
 #[test]
-fn physical_dependency_metadata_has_explicit_native_loss_diagnostics() {
+fn the_list_of_needed_files_comes_back_as_the_cad_drawing_had_it() {
     let mut cad = Ifccad.import_ifccad(&drawing()).unwrap().document;
     cad.file_dependencies[0].version_guid = Some("{11111111-2222-3333-4444-555555555555}".into());
+    let mut font = cad.file_dependencies[0].clone();
+    font.feature = "Acad:Text".into();
+    font.file_name = "simplex.shx".into();
+    font.fingerprint_guid = None;
+    cad.file_dependencies.push(font);
+
     let out = Ifccad.export_ifccad(&cad).unwrap();
-    assert!(out
-        .losses
-        .iter()
-        .any(|l| l.message.contains("FileDepList metadata")));
-    cad.file_dependencies[0].version_guid = None;
-    cad.file_dependencies[0].file_name = "unbound.dwg".into();
-    let out = Ifccad.export_ifccad(&cad).unwrap();
-    assert!(out
-        .losses
-        .iter()
-        .any(|l| l.message.contains("unbound FileDepList")));
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap();
+
+    assert!(out.losses.is_empty(), "{:?}", out.losses);
+    assert_eq!(opened.document.file_dependencies, cad.file_dependencies);
 }

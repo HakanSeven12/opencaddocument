@@ -235,7 +235,7 @@ fn broken_filter_link_is_diagnosed_instead_of_exporting_unclipped() {
     assert!(exported
         .losses
         .iter()
-        .any(|loss| loss.message.contains("clip")));
+        .any(|loss| loss.message.contains("SPATIAL")));
     assert!(exported.drawing.model.entities.is_empty());
 }
 
@@ -314,7 +314,7 @@ fn inexact_rigid_z_conversion_is_diagnosed() {
 }
 
 #[test]
-fn inconsistent_plane_metadata_is_not_silently_discarded() {
+fn a_clip_whose_plane_contradicts_itself_comes_back_as_it_was() {
     let mut document = Ifccad.import_ifccad(&xref_native()).unwrap().document;
     let filter = document
         .objects
@@ -326,10 +326,16 @@ fn inconsistent_plane_metadata_is_not_silently_discarded() {
         .unwrap();
     filter.origin.x = 42.; // K remains identity: the redundant tuple now disagrees.
     let exported = Ifccad.export_ifccad(&document).unwrap();
-    assert!(exported
-        .losses
-        .iter()
-        .any(|loss| loss.message.contains("clip") && loss.message.contains("plane")));
+    let back = Ifccad.import_ifccad(&exported.drawing).unwrap().document;
+    let filters = |document: &Document| -> Vec<_> {
+        (document.objects.values())
+            .filter_map(|object| match object {
+                ObjectType::SpatialFilter(filter) => Some(filter.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(filters(&back), filters(&document));
 }
 
 #[cfg(feature = "mline-pilot")]
@@ -477,7 +483,7 @@ fn independent_occurrences_keep_different_clips_on_one_source() {
 }
 
 #[test]
-fn incomplete_known_record_is_diagnosed_instead_of_truncated() {
+fn a_record_that_is_only_partly_read_keeps_all_its_bytes() {
     let mut native = xref_native();
     for entity in &mut native.model.entities {
         if let Some(entity) = entity.as_native_mut() {
@@ -498,9 +504,8 @@ fn incomplete_known_record_is_diagnosed_instead_of_truncated() {
     record.entries_complete = false;
     record.raw_data = vec![255];
     let exported = Ifccad.export_ifccad(&document).unwrap();
-    assert!(exported
-        .losses
-        .iter()
-        .any(|loss| loss.message.contains("clip")));
-    assert!(exported.drawing.model.entities.is_empty());
+    let back = Ifccad.import_ifccad(&exported.drawing).unwrap().document;
+    assert!(back.objects.values().any(|object| {
+        matches!(object, ObjectType::XRecord(r) if !r.entries_complete && r.raw_data == [255])
+    }));
 }

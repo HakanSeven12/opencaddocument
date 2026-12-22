@@ -272,11 +272,11 @@ fn mtext_xyz_direction_and_manual_columns_survive_physical_cad() {
         };
         let exported = Ifccad.export_ifccad(&document).unwrap();
         assert!(
-            exported.losses.iter().any(|loss| loss
+            exported.remarks.iter().any(|loss| loss
                 .message
                 .contains("MText annotation layout extents cache")),
             "{kind}: {:?}",
-            exported.losses
+            exported.remarks
         );
         let t = exported
             .drawing

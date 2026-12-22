@@ -26,6 +26,7 @@ pub struct IfccadRoundtripContext {
     ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities,
     header_id: String,
     drawing_id: u64,
+    identities: crate::ifccad_format::identity::Identities,
     counters: IfccadIdCounters,
     blocked: Vec<BlockedRoot>,
     packages: BTreeMap<IfccadPreservationRecordId, IfccadPreservationRecord>,
@@ -166,6 +167,7 @@ impl IfccadRoundtripContext {
             ifc_identities: Default::default(),
             header_id: drawing.header.id.clone(),
             drawing_id: drawing.drawing_id,
+            identities: crate::ifccad_format::identity::Identities::plan(drawing),
             counters: drawing.id_counters,
             blocked: Vec::new(),
             packages: BTreeMap::new(),
@@ -427,6 +429,12 @@ impl IfccadRoundtripContext {
     pub(super) fn remember_preserved(&mut self, handle: Handle, record: &IfccadPreservationRecord) {
         self.roots
             .insert(handle, (record.id, record.bindings.clone()));
+    }
+
+    pub(in crate::ifccad_format) fn identities(
+        &self,
+    ) -> &crate::ifccad_format::identity::Identities {
+        &self.identities
     }
 
     pub(in crate::ifccad_format) fn entity_id(&self, handle: Handle) -> Option<u64> {

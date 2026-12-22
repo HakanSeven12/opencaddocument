@@ -422,7 +422,9 @@ fn line_endpoint_identity_survives_source_edits_and_physical_files() {
             assert_eq!(associations[1].selector, DimensionPointSelector::End);
         } else {
             assert_eq!(associations.len(), 1);
-            assert!(!returned.losses.is_empty());
+            assert!(returned.losses.is_empty(), "{:?}", returned.losses);
+            let mut kept = returned.cad_records.iter();
+            assert!(kept.any(|record| record.kind == "DIMASSOC" && record.reason.is_some()));
         }
     }
     for transport in ["ascii", "binary", "dwg"] {
@@ -685,7 +687,7 @@ fn all_nine_definitions_and_pictures_keep_paper_and_nested_block_ownership() {
 }
 
 #[test]
-fn new_kind_equal_parent_override_presence_is_diagnosed_both_ways() {
+fn an_override_equal_to_its_style_is_diagnosed_from_ifccad_and_kept_from_cad() {
     use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
     let mut source = cases::drawing(cases::definitions().remove(0));
     let precision = source.dimension_styles[0]
@@ -733,15 +735,14 @@ fn new_kind_equal_parent_override_presence_is_diagnosed_both_ways() {
         record.add_value(value);
     }
     d.base_mut().common.extended_data.upsert_record(record);
+    let own = |cad: &opencaddocument::Document| {
+        cad.get_entity(handle)
+            .and_then(|e| e.common().extended_data.get_record("ACAD").cloned())
+    };
     let returned = Ifccad.export_ifccad(&cad).unwrap();
-    assert!(
-        returned
-            .losses
-            .iter()
-            .any(|loss| loss.message.contains("authored override presence")),
-        "{:?}",
-        returned.losses
-    );
+    let again = Ifccad.import_ifccad(&returned.drawing).unwrap();
+    assert!(own(&cad).is_some());
+    assert_eq!(own(&again.document), own(&cad));
     assert_eq!(
         evaluate_dimension(&cases::dimension(&returned.drawing).definition).unwrap(),
         DimensionMeasurement::Distance(5.)

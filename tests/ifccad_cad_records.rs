@@ -1,0 +1,708 @@
+//! A drawing saved as IFCCAD and opened again is the same drawing: what
+//! IFCCAD has no field for travels beside it, under the same handles.
+#![cfg(feature = "ifccad")]
+
+use ifccad::dimension::DimensionDefinition;
+use ifccad::{
+    encode_ifccad_document, load_ifccad_bytes, IfccadDocument, IfccadEntity, IfccadEntityKind,
+    IfcxNode,
+};
+use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
+use opencaddocument::entities::{
+    AttributeEntity, Circle, ClipBoundary, ClipMode, Dimension, DimensionAligned, EntityType,
+    ExtendedEntityData, Insert, Line, Mesh, MeshEdge, MeshFace, Polyline3D, RasterImage, Ray,
+};
+use opencaddocument::objects::{
+    Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
+};
+use opencaddocument::tables::{BlockRecord, Layer, TextStyle};
+use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
+use opencaddocument::{Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
+use std::collections::BTreeMap;
+
+fn save(document: &Document) -> IfccadDocument {
+    let saved = Ifccad.export_ifccad(document).unwrap();
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+    let bytes = encode_ifccad_document(&saved.drawing).unwrap();
+    let drawing = load_ifccad_bytes(bytes.bytes(), Default::default()).unwrap();
+    drawing.into_document()
+}
+
+fn open(drawing: &IfccadDocument) -> Document {
+    let opened = Ifccad.import_ifccad(drawing).unwrap();
+    assert!(opened.losses.is_empty(), "{:?}", opened.losses);
+    opened.document
+}
+
+fn line(x: f64) -> EntityType {
+    let end = Vector3::new(x, 1.0, 0.0);
+    EntityType::Line(Line::from_points(Vector3::new(x, 0.0, 0.0), end))
+}
+
+fn data(application: &str) -> ExtendedDataRecord {
+    let mut record = ExtendedDataRecord::new(application);
+    for value in [
+        XDataValue::String("naam met é, \"aanhaling\" en  spaties ".into()),
+        XDataValue::ControlString("{".into()),
+        XDataValue::Handle(Handle::new(0x1F)),
+        XDataValue::Point3D(Vector3::new(155_000.123, 463_000.5, -1.0 / 3.0)),
+        XDataValue::Real(0.1),
+        XDataValue::Integer16(-7),
+        XDataValue::Integer32(70_000),
+        XDataValue::BinaryData(vec![0, 255, 16]),
+        XDataValue::ControlString("}".into()),
+    ] {
+        record.add_value(value);
+    }
+    record
+}
+
+fn record(text: &str) -> XRecord {
+    let mut record = XRecord::new();
+    record.entries = vec![
+        XRecordEntry::new(1, XRecordValue::String(text.into())),
+        XRecordEntry::new(40, XRecordValue::Double(1.0 / 3.0)),
+        XRecordEntry::new(90, XRecordValue::Int32(-1)),
+        XRecordEntry::new(330, XRecordValue::Handle(Handle::new(0x1F))),
+    ];
+    record
+}
+
+fn add_record(document: &mut Document, dictionary: Handle, name: &str, text: &str) -> Handle {
+    let mut record = record(text);
+    record.handle = document.allocate_handle();
+    record.owner = dictionary;
+    record.name = name.to_owned();
+    let handle = record.handle;
+    document.objects.insert(handle, ObjectType::XRecord(record));
+    let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&dictionary) else {
+        panic!("a dictionary");
+    };
+    entries.insert(name, handle);
+    handle
+}
+
+fn entries(document: &Document, dictionary: Handle) -> &Dictionary {
+    match document.objects.get(&dictionary) {
+        Some(ObjectType::Dictionary(dictionary)) => dictionary,
+        other => panic!("no dictionary at {dictionary:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn objects_keep_their_handles_and_a_deleted_one_is_not_given_away() {
+    let mut document = Document::new();
+    let mut handles: Vec<_> = (0..4)
+        .map(|x| document.add_entity(line(f64::from(x))).unwrap())
+        .collect();
+    let mut layer = Layer::new("Riolering");
+    layer.handle = document.allocate_handle();
+    let layer_handle = layer.handle;
+    document.layers.add(layer).unwrap();
+    let last = document.add_entity(line(9.0)).unwrap();
+    document.remove_entity(last);
+    document.remove_entity(handles.remove(1));
+
+    let mut opened = open(&save(&open(&save(&document))));
+
+    let found: Vec<_> = (opened.model_space_entities())
+        .map(|entity| entity.common().handle)
+        .collect();
+    assert_eq!(found, handles);
+    assert_eq!(opened.layers.get("Riolering").unwrap().handle, layer_handle);
+    assert!(opened.add_entity(line(5.0)).unwrap().value() > last.value());
+}
+
+#[test]
+fn drawings_with_different_fingerprints_do_not_share_paths() {
+    let drawing = |fingerprint: &str| {
+        let mut document = Document::new();
+        document.header.fingerprint_guid = fingerprint.into();
+        document.add_entity(line(0.0)).unwrap();
+        save(&document)
+    };
+    let first = drawing("{6D2F9B5E-3C41-4A7E-9E0B-1F2A3B4C5D6E}");
+    let second = drawing("{0A1B2C3D-3C41-4A7E-9E0B-1F2A3B4C5D6E}");
+    assert_ne!(first.drawing_id, second.drawing_id);
+    assert_eq!(save(&open(&first)).drawing_id, first.drawing_id);
+}
+
+#[test]
+fn application_data_stays_on_entities_layers_blocks_and_attributes() {
+    let mut document = Document::new();
+    let mut entity = line(0.0);
+    entity
+        .common_mut()
+        .extended_data
+        .add_record(data("OPENINFRA_ID"));
+    let entity = document.add_entity(entity).unwrap();
+    let layer = document.layers.get("0").unwrap().handle;
+    document.set_object_xdata_record(layer, data("OPENINFRA_LAYER"));
+    let mut block = BlockRecord::new("Put");
+    block.handle = document.allocate_handle();
+    let block_handle = block.handle;
+    document.block_records.add(block).unwrap();
+    document.set_object_xdata_record(block_handle, data("OPENINFRA_BLOCK"));
+    let mut insert = Insert::new("Put", Vector3::ZERO);
+    let mut attribute = AttributeEntity::simple("NR", "P-12");
+    attribute.common.handle = document.allocate_handle();
+    attribute
+        .common
+        .extended_data
+        .add_record(data("OPENINFRA_NR"));
+    let attribute_handle = attribute.common.handle;
+    insert.attributes.push(attribute);
+    let insert = document.add_entity(EntityType::Insert(insert)).unwrap();
+
+    let opened = open(&save(&document));
+
+    let found = &opened.get_entity(entity).unwrap().common().extended_data;
+    assert_eq!(found.records(), [data("OPENINFRA_ID")]);
+    let of = |handle: Handle| opened.object_xdata(handle).unwrap().records().to_vec();
+    assert_eq!(of(layer), [data("OPENINFRA_LAYER")]);
+    assert_eq!(of(block_handle), [data("OPENINFRA_BLOCK")]);
+    let Some(EntityType::Insert(insert)) = opened.get_entity(insert) else {
+        panic!("the insert");
+    };
+    assert_eq!(insert.attributes[0].common.handle, attribute_handle);
+    assert_eq!(
+        insert.attributes[0].common.extended_data.records(),
+        [data("OPENINFRA_NR")]
+    );
+    assert!(opened.app_ids.contains("OPENINFRA_NR"));
+}
+
+#[test]
+fn dictionaries_and_records_stay_in_the_drawing_and_on_objects() {
+    let mut document = Document::new();
+    let own = document.ensure_subdictionary("OPENINFRA");
+    let site = add_record(&mut document, own, "SITE", "EPSG:28992");
+    let slashed = add_record(&mut document, own, "a/b%2Fc", "schuine streep");
+    let entity = document.add_entity(line(0.0)).unwrap();
+    let on_entity = document.ensure_extension_dictionary(entity);
+    let journal = add_record(&mut document, on_entity, "JOURNAL", "regel 1");
+    let layer = document.layers.get("0").unwrap().handle;
+    let on_layer = document.ensure_extension_dictionary(layer);
+    let rule = add_record(&mut document, on_layer, "RULE", "0.25");
+
+    let opened = open(&save(&document));
+
+    assert_eq!(opened.get_subdictionary("OPENINFRA"), Some(own));
+    assert_eq!(entries(&opened, own).get("SITE"), Some(site));
+    assert_eq!(entries(&opened, own).get("a/b%2Fc"), Some(slashed));
+    assert_eq!(opened.extension_dictionary_handle(entity), Some(on_entity));
+    assert_eq!(opened.extension_dictionary_handle(layer), Some(on_layer));
+    for (owner, name, handle, text) in [
+        (own, "SITE", site, "EPSG:28992"),
+        (own, "a/b%2Fc", slashed, "schuine streep"),
+        (on_entity, "JOURNAL", journal, "regel 1"),
+        (on_layer, "RULE", rule, "0.25"),
+    ] {
+        assert_eq!(entries(&opened, owner).get(name), Some(handle));
+        let Some(ObjectType::XRecord(found)) = opened.objects.get(&handle) else {
+            panic!("record {name}");
+        };
+        assert_eq!(found.entries, record(text).entries, "{name}");
+    }
+}
+
+#[test]
+fn entities_without_an_ifccad_kind_keep_their_place_and_data() {
+    let mut document = Document::new();
+    let first = document.add_entity(line(0.0)).unwrap();
+    let mut ray = Ray::new(Vector3::new(1.0, 2.0, 3.0), Vector3::new(0.6, 0.8, 0.0));
+    ray.common.extended_data.add_record(data("OPENINFRA_ID"));
+    ray.common.layer = "Hulplijnen".into();
+    let mut layer = Layer::new("Hulplijnen");
+    layer.handle = document.allocate_handle();
+    document.layers.add(layer).unwrap();
+    let ray = document.add_entity(EntityType::Ray(ray)).unwrap();
+    let last = document.add_entity(line(2.0)).unwrap();
+    let groups = document.header.acad_group_dict_handle;
+    let mut group = Group::new("Streng");
+    group.handle = document.allocate_handle();
+    group.owner = groups;
+    group.entities = vec![first, ray];
+    let group_handle = group.handle;
+    document
+        .objects
+        .insert(group_handle, ObjectType::Group(group));
+    let Some(ObjectType::Dictionary(names)) = document.objects.get_mut(&groups) else {
+        panic!("the group dictionary");
+    };
+    names.insert("Streng", group_handle);
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let order: Vec<_> = (opened.model_space_entities())
+        .map(|entity| entity.common().handle)
+        .collect();
+    assert_eq!(order, [first, ray, last]);
+    let Some(EntityType::Ray(found)) = opened.get_entity(ray) else {
+        panic!("the ray");
+    };
+    assert_eq!(found.base_point, Vector3::new(1.0, 2.0, 3.0));
+    assert_eq!(found.common.layer, "Hulplijnen");
+    assert_eq!(found.common.extended_data.records(), [data("OPENINFRA_ID")]);
+    let Some(ObjectType::Group(found)) = opened.objects.get(&group_handle) else {
+        panic!("the group");
+    };
+    assert_eq!(
+        (found.name.as_str(), &found.entities),
+        ("Streng", &vec![first, ray])
+    );
+}
+
+#[test]
+fn meshes_keep_vertices_faces_and_creases() {
+    let mut mesh = Mesh::new();
+    mesh.vertices = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]
+        .map(|[x, y]| Vector3::new(155_000.0 + x, 463_000.0 + y, x / 3.0))
+        .to_vec();
+    mesh.faces = vec![MeshFace::triangle(0, 1, 2), MeshFace::triangle(0, 2, 3)];
+    mesh.edges = vec![
+        MeshEdge::with_crease(0, 1, -1.0),
+        MeshEdge::with_crease(1, 2, 2.5),
+    ];
+    mesh.subdivision_level = 2;
+    let mut document = Document::new();
+    let handle = document.add_entity(EntityType::Mesh(mesh.clone())).unwrap();
+
+    let saved = save(&document);
+    let is_entity = |path: &String| path.starts_with(&format!("/cad/d{}/e", saved.drawing_id));
+    assert!(
+        !saved.ifcx.nodes.keys().any(is_entity),
+        "a mesh is IFCCAD itself"
+    );
+    let opened = open(&saved);
+
+    let Some(EntityType::Mesh(found)) = opened.get_entity(handle) else {
+        panic!("the mesh");
+    };
+    assert_eq!(found.vertices, mesh.vertices);
+    assert_eq!(found.faces, mesh.faces);
+    assert_eq!(found.edges, mesh.edges);
+    assert_eq!(found.subdivision_level, 2);
+}
+
+#[test]
+fn an_image_keeps_its_file_place_and_clip() {
+    let path = "C:\\Tekeningen\\luchtfoto 2026.tif";
+    let mut image = RasterImage::new(path, Vector3::new(155_000.0, 463_000.0, 0.0), 800.0, 600.0);
+    image.u_vector = Vector3::new(0.25, 0.0, 0.0);
+    image.v_vector = Vector3::new(0.0, 0.25, 0.0);
+    image.fade = 40;
+    image.clipping_enabled = true;
+    image.clip_boundary = ClipBoundary::polygonal(vec![
+        Vector2::new(0.0, 0.0),
+        Vector2::new(100.0, 0.0),
+        Vector2::new(50.0, 80.0),
+    ]);
+    image.clip_boundary.clip_mode = ClipMode::Inside;
+    let mut document = Document::new();
+    let handle = document
+        .add_entity(EntityType::RasterImage(image.clone()))
+        .unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let Some(EntityType::RasterImage(found)) = opened.get_entity(handle) else {
+        panic!("the image");
+    };
+    assert_eq!(found.file_path, path);
+    assert_eq!(
+        (
+            found.insertion_point,
+            found.u_vector,
+            found.v_vector,
+            found.size
+        ),
+        (
+            image.insertion_point,
+            image.u_vector,
+            image.v_vector,
+            image.size
+        )
+    );
+    assert_eq!((found.fade, found.clipping_enabled), (40, true));
+    assert_eq!(found.clip_boundary, image.clip_boundary);
+    let definitions = opened.objects.values().filter(|object| {
+        matches!(object, ObjectType::ImageDefinition(definition) if definition.file_name == path)
+    });
+    assert_eq!(definitions.count(), 1);
+}
+
+#[test]
+fn content_of_other_ifcx_schemas_survives_editing() {
+    let node = |value: serde_json::Value| IfcxNode {
+        attributes: serde_json::from_value(value).unwrap(),
+        ..Default::default()
+    };
+    let mut document = Document::new();
+    let circle = document
+        .add_entity(EntityType::Circle(Circle::new()))
+        .unwrap();
+    let mut drawing = save(&document);
+    let entity = format!("/cad/d{}/e{}", drawing.drawing_id, circle.value());
+    let long = "putdeksel é ".repeat(2_000);
+    let thing = "/8f14e45f-ceea-467f-a8e9-0c5b2a1d3e4f";
+    drawing
+        .ifcx
+        .header
+        .insert("project".into(), "Harbour".into());
+    drawing.ifcx.nodes.insert(
+        entity.clone(),
+        node(serde_json::json!({ "openaec::infra::long": long, "openaec::infra::depth": 1.25 })),
+    );
+    let mut beside = node(serde_json::json!({ "openaec::infra::kind": "manhole" }));
+    beside.children.insert("shape".into(), Some(entity.clone()));
+    drawing.ifcx.nodes.insert(thing.into(), beside.clone());
+    drawing
+        .ifcx
+        .nodes
+        .insert(thing.to_uppercase(), beside.clone());
+
+    let mut opened = open(&drawing);
+    opened.add_entity(line(1.0)).unwrap();
+    let saved = save(&open(&save(&opened)));
+
+    assert_eq!(saved.ifcx.header, drawing.ifcx.header);
+    assert_eq!(saved.ifcx.nodes[&entity], drawing.ifcx.nodes[&entity]);
+    assert_eq!(saved.ifcx.nodes[thing], beside);
+    assert_eq!(saved.ifcx.nodes[&thing.to_uppercase()], beside);
+
+    opened.remove_entity(circle);
+    let saved = save(&opened);
+    assert!(!saved.ifcx.nodes.contains_key(&entity));
+    assert_eq!(saved.ifcx.nodes[thing], beside);
+}
+
+#[test]
+fn objects_carry_the_thing_they_draw_and_the_file_says_it_once() {
+    let thing = "8f14e45f-ceea-467f-a8e9-0c5b2a1d3e4f";
+    let carried = |height: f64| {
+        let content = serde_json::json!({
+            "attributes": { "openaec::drawing::subject": thing },
+            "subject": { "attributes": { "openaec::infra::tree::height": height } },
+        });
+        let mut record = ExtendedDataRecord::new("IFCX");
+        record.add_value(XDataValue::String(content.to_string()));
+        record
+    };
+    let tree = |height: f64| {
+        let mut circle = Circle::new();
+        circle.common.extended_data.add_record(carried(height));
+        EntityType::Circle(circle)
+    };
+    let mut document = Document::new();
+    document
+        .app_ids
+        .add_or_replace(opencaddocument::tables::AppId::new("IFCX"));
+    let parts = [tree(8.5), tree(8.5)].map(|tree| document.add_entity(tree).unwrap());
+
+    let saved = save(&document);
+    assert_eq!(
+        saved.ifcx.nodes[thing].attributes["openaec::infra::tree::height"],
+        8.5
+    );
+    for part in parts {
+        let node = &saved.ifcx.nodes[&format!("/cad/d{}/e{}", saved.drawing_id, part.value())];
+        assert_eq!(node.attributes["openaec::drawing::subject"], thing);
+        assert_eq!(node.attributes.len(), 1);
+        assert!(node.inherits.is_empty());
+    }
+
+    let mut opened = open(&saved);
+    for part in parts {
+        let data = &opened.get_entity(part).unwrap().common().extended_data;
+        assert_eq!(data.get_record("IFCX"), Some(&carried(8.5)));
+    }
+    opened.remove_entity(parts[0]);
+    assert!(save(&opened).ifcx.nodes.contains_key(thing));
+    let other = opened.add_entity(tree(9.0)).unwrap();
+    assert_eq!(Ifccad.export_ifccad(&opened).unwrap().losses.len(), 1);
+    opened.remove_entity(other);
+    opened.remove_entity(parts[1]);
+    assert!(!save(&opened).ifcx.nodes.contains_key(thing));
+}
+
+/// Every record of a civil class as DWG holds it, by handle.
+fn civil_records(document: &Document) -> BTreeMap<u64, (String, Vec<u8>)> {
+    let entities = document.entities().filter_map(|entity| match entity {
+        EntityType::Extended(entity) => match &entity.data {
+            ExtendedEntityData::Arch(data) => Some((
+                entity.common.handle.value(),
+                (data.dxf_name.clone(), data.raw_dwg_data.clone()?),
+            )),
+            _ => None,
+        },
+        _ => None,
+    });
+    let objects = document
+        .objects
+        .iter()
+        .filter_map(|(handle, object)| match object {
+            ObjectType::Arch(data) => Some((
+                handle.value(),
+                (data.dxf_name.clone(), data.raw_dwg_data.clone()?),
+            )),
+            _ => None,
+        });
+    entities.chain(objects).collect()
+}
+
+#[test]
+fn civil_objects_keep_their_records_and_what_they_refer_to() {
+    let dwg = |document: &Document| Dwg.read(&Dwg.write(document).unwrap().0).unwrap().0;
+    let mut document = Document::new();
+    document.layers.add(Layer::new("Survey")).unwrap();
+    for number in 1..=3 {
+        let at = Vector3::new(155_000.0 + f64::from(number), 463_000.5, 1.25);
+        add_cogo_point(&mut document, Some(number), at, Some("PAAL"), None, None).unwrap();
+    }
+    let document = dwg(&document);
+    let records = civil_records(&document);
+    assert!(records.values().any(|(name, _)| name == "AECC_COGO_POINT"));
+
+    let mut opened = open(&save(&document));
+    assert_eq!(civil_records(&opened), records);
+    assert_eq!(cogo_points(&opened).len(), 3);
+    assert_eq!(civil_records(&dwg(&opened)), records);
+
+    let point = (opened.entities())
+        .find(|entity| matches!(entity, EntityType::Extended(_)))
+        .map(|entity| entity.common().handle)
+        .unwrap();
+    opened.get_entity_mut(point).unwrap().common_mut().layer = "Survey".into();
+    let edited = dwg(&open(&save(&opened)));
+    assert_eq!(edited.get_entity(point).unwrap().common().layer, "Survey");
+    assert_eq!(cogo_points(&edited).len(), 3);
+}
+
+#[test]
+fn records_keep_who_watches_them_and_points_of_a_line_their_layer() {
+    let mut document = Document::new();
+    document.layers.add(Layer::new("Kerb")).unwrap();
+    let points = vec![Vector3::new(0.0, 0.0, 1.0), Vector3::new(5.0, 0.0, 2.0)];
+    let mut kerb = Polyline3D::from_points(points);
+    kerb.common.layer = "Kerb".into();
+    kerb.vertices
+        .iter_mut()
+        .for_each(|vertex| vertex.layer = "Kerb".into());
+    let kerb = document.add_entity(EntityType::Polyline3D(kerb)).unwrap();
+    let root = document.ensure_named_objects_dictionary();
+    let watched = add_record(&mut document, root, "WATCHED", "brick");
+    let watcher = add_record(&mut document, root, "WATCHER", "clay");
+    let Some(ObjectType::XRecord(record)) = document.objects.get_mut(&watched) else {
+        panic!("the record is there")
+    };
+    record.reactors = vec![root, watcher];
+
+    let opened = open(&save(&document));
+
+    let Some(ObjectType::XRecord(record)) = opened.objects.get(&watched) else {
+        panic!("the record is there")
+    };
+    let root = opened.header.named_objects_dict_handle;
+    assert_eq!(record.reactors, [root, watcher]);
+    let Some(EntityType::Polyline3D(kerb)) = opened.get_entity(kerb) else {
+        panic!("the line is there")
+    };
+    assert!(kerb.vertices.iter().all(|vertex| vertex.layer == "Kerb"));
+}
+
+/// A dimension with slanted extension lines, a smoothed 3D polyline and an
+/// insert with an attribute of several lines: IFCCAD has a form for each, but
+/// not for all of it.
+fn partly_known() -> (Document, [Handle; 3]) {
+    let mut document = Document::new();
+    let end = Vector3::new(4.0, 0.0, 0.0);
+    let mut slanted = DimensionAligned::new(Vector3::ZERO, end);
+    slanted.definition_point = Vector3::new(4.0, 1.0, 0.0);
+    slanted.ext_line_rotation = 0.35;
+    let slanted = EntityType::Dimension(Box::new(Dimension::Aligned(slanted)));
+    let slanted = document.add_entity(slanted).unwrap();
+    let points = [(0.0, 0.0), (1.0, 2.0), (3.0, 1.0), (4.0, 0.0)];
+    let points = points.map(|(x, y)| Vector3::new(x, y, 0.5));
+    let mut curve = Polyline3D::from_points(points.to_vec());
+    curve.flags.spline_fit = true;
+    curve.vertices[1].flags |= 16;
+    let curve = document.add_entity(EntityType::Polyline3D(curve)).unwrap();
+    let mut block = BlockRecord::new("Tag");
+    block.handle = document.allocate_handle();
+    document.block_records.add(block).unwrap();
+    let mut tag = Insert::new("Tag", Vector3::new(1.0, 2.0, 0.0));
+    let mut lines = AttributeEntity::simple("LINES", "several");
+    lines.is_multiline = true;
+    tag.attributes = vec![AttributeEntity::simple("NR", "P-12"), lines];
+    let tag = document.add_entity(EntityType::Insert(tag)).unwrap();
+    (document, [slanted, curve, tag])
+}
+
+fn slant(document: &Document, handle: Handle) -> (Vector3, f64) {
+    let Some(EntityType::Dimension(dimension)) = document.get_entity(handle) else {
+        panic!("the dimension is there")
+    };
+    let Dimension::Aligned(slanted) = &**dimension else {
+        panic!("an aligned dimension")
+    };
+    (slanted.second_point, slanted.ext_line_rotation)
+}
+
+fn tags(document: &Document, handle: Handle) -> Vec<(&str, &str)> {
+    let Some(EntityType::Insert(tag)) = document.get_entity(handle) else {
+        panic!("the insert is there")
+    };
+    let attributes = tag.attributes.iter();
+    attributes
+        .map(|a| (a.tag.as_str(), a.value.as_str()))
+        .collect()
+}
+
+#[test]
+fn what_ifccad_cannot_say_of_an_object_it_knows_comes_back() {
+    let (document, [slanted, curve, tag]) = partly_known();
+
+    let saved = Ifccad.export_ifccad(&document).unwrap();
+    let noted: Vec<Handle> = saved
+        .cad_records
+        .iter()
+        .map(|record| record.handle)
+        .collect();
+    let mut opened = open(&save(&document));
+    for _ in 0..2 {
+        assert_eq!(noted, [slanted, curve, tag]);
+        let (end, angle) = slant(&opened, slanted);
+        assert_eq!((end.x, angle), (4.0, 0.35));
+        let Some(EntityType::Polyline3D(read)) = opened.get_entity(curve) else {
+            panic!("the curve is there")
+        };
+        assert!(read.flags.spline_fit);
+        let flags: Vec<i32> = read
+            .vertices
+            .iter()
+            .map(|vertex| vertex.flags & 16)
+            .collect();
+        assert_eq!(flags, [0, 16, 0, 0]);
+        assert_eq!(tags(&opened, tag), [("NR", "P-12"), ("LINES", "several")]);
+        opened = open(&save(&opened));
+    }
+}
+
+#[test]
+fn an_object_edited_in_ifccad_keeps_the_edit_and_what_only_cad_knew() {
+    let (document, [slanted, ..]) = partly_known();
+    let mut drawing = save(&document);
+    for entity in &mut drawing.model.entities {
+        let IfccadEntity::Native(entity) = entity else {
+            continue;
+        };
+        if let IfccadEntityKind::Dimension(dimension) = &mut entity.kind {
+            let DimensionDefinition::Aligned { second_point, .. } = &mut dimension.definition
+            else {
+                panic!("an aligned dimension")
+            };
+            second_point[0] += 1.0;
+        }
+    }
+
+    let opened = Ifccad.import_ifccad(&drawing).unwrap();
+
+    let (end, angle) = slant(&opened.document, slanted);
+    assert_eq!((end.x, angle), (5.0, 0.35));
+}
+
+#[test]
+fn a_drawing_with_very_high_numbers_keeps_them() {
+    let mut document = Document::new();
+    document.header.handle_seed = 0x1234_5678_90AB_CE40;
+    let kerb = document.add_entity(line(1.0)).unwrap();
+    let mut layer = Layer::new("Walls");
+    layer.handle = document.allocate_handle();
+    let walls = layer.handle;
+    document.layers.add(layer).unwrap();
+
+    let opened = open(&save(&document));
+
+    assert!(kerb.value() > 1 << 60);
+    assert!(opened.get_entity(kerb).is_some());
+    assert_eq!(opened.layers.get("Walls").unwrap().handle, walls);
+}
+
+#[test]
+fn looks_filters_and_settings_ifccad_has_no_word_for_come_back() {
+    let mut document = Document::new();
+    let root = document.ensure_named_objects_dictionary();
+    let material = add_record(&mut document, root, "OPENINFRA_MATERIAL", "brick");
+    let handle = document.add_entity(line(1.0)).unwrap();
+    let common = document.get_entity_mut(handle).unwrap().common_mut();
+    common.material_flags = 3;
+    common.material_handle = Some(material);
+    common.shadow_flags = 2;
+    common.color_name = Some("RAL CLASSIC$RAL 3020".into());
+    common.line_weight = LineWeight::Default;
+    common.reactors = vec![material];
+    let mut layer = Layer::new("Walls");
+    layer.handle = document.allocate_handle();
+    layer.material = material;
+    document.layers.add(layer).unwrap();
+    let table = document.layers.handle();
+    let filters = document.ensure_extension_dictionary(table);
+    let filter = add_record(&mut document, filters, "ACLYDICTIONARY", "Walls*");
+    document.header.dim_ext_line_extension = 0.18;
+    let mut style = TextStyle::new("Notes");
+    style.handle = document.allocate_handle();
+    document.header.dim_text_style_name = "Notes".into();
+    document.header.dim_text_style_handle = style.handle;
+    document.text_styles.add(style).unwrap();
+    let mut arrow = BlockRecord::new("_ArchTick");
+    arrow.handle = document.allocate_handle();
+    document.header.dim_arrow_block = "ArchTick".into();
+    document.header.dim_arrow_block_handle = arrow.handle;
+    document.block_records.add(arrow).unwrap();
+    document.header.isolines = 8;
+    document.header.attribute_dialog = !document.header.attribute_dialog;
+    document.header.template_description = "Riolering".into();
+    let drafting = document.header.legacy.get_or_insert_default();
+    drafting.view_center = Vector3::new(155_000.25, 463_000.5, 0.0);
+    drafting.snap_angle = 0.25;
+    drafting.user_unit_names[2] = "rod".into();
+
+    let opened = open(&save(&document));
+
+    let (before, after) = (
+        document.get_entity(handle).unwrap().common(),
+        opened.get_entity(handle).unwrap().common(),
+    );
+    assert_eq!(opened.header.isolines, 8);
+    assert_eq!(
+        opened.header.attribute_dialog,
+        document.header.attribute_dialog
+    );
+    assert_eq!(opened.header.template_description, "Riolering");
+    let style = opened.text_styles.get("Notes").unwrap().handle;
+    assert_eq!(opened.header.dim_text_style_handle, style);
+    let arrow = opened.block_records.get("_ArchTick").unwrap().handle;
+    assert_eq!(opened.header.dim_arrow_block_handle, arrow);
+    let drafting = opened.header.legacy.as_ref().unwrap();
+    let own = document.header.legacy.as_ref().unwrap();
+    assert_eq!(drafting.view_center, own.view_center);
+    assert!((drafting.snap_angle - own.snap_angle).abs() < 1e-12);
+    assert_eq!(drafting.user_unit_names, own.user_unit_names);
+    assert_eq!(after.material_flags, 3);
+    assert_eq!(after.material_handle, before.material_handle);
+    assert_eq!(after.shadow_flags, before.shadow_flags);
+    assert_eq!(after.color_name, before.color_name);
+    assert_eq!(after.line_weight, before.line_weight);
+    assert_eq!(after.reactors, before.reactors);
+    assert_eq!(opened.layers.get("Walls").unwrap().material, material);
+    let filters = opened.extension_dictionary_handle(opened.layers.handle());
+    let filters = entries(&opened, filters.unwrap());
+    assert_eq!(filters.get("ACLYDICTIONARY"), Some(filter));
+    assert!(matches!(
+        opened.objects.get(&filter),
+        Some(ObjectType::XRecord(kept)) if kept.entries == record("Walls*").entries
+    ));
+    // Every dimension variable is the drawing's own, also one at its default.
+    assert_eq!(opened.header.dxf_dim_variables, None);
+}

@@ -1,6 +1,7 @@
 use acadrust::objects::{Layout, ObjectType, PlaceHolder};
 use ifccad::{
     IfccadExternalSource, IfccadExternalSourceContent as Content, IfccadPlotStyle as Style,
+    IfccadPlotStyles,
 };
 
 use super::*;
@@ -126,6 +127,26 @@ fn named_out(document: &Document, handle: Handle) -> Option<Style> {
     Some(Style::Named {
         name: name.to_owned(),
     })
+}
+
+/// The placeholders of the plot styles in `styles`, and of the one every
+/// drawing has.
+pub(super) fn held(document: &Document, styles: &IfccadPlotStyles) -> Vec<Handle> {
+    let table = (document.get_subdictionary("ACAD_PLOTSTYLENAME"))
+        .and_then(|handle| document.objects.get(&handle));
+    let Some(ObjectType::DictionaryWithDefault(table)) = table else {
+        return Vec::new();
+    };
+    let assigned: Vec<&Style> = (styles.layer_assignments.values())
+        .chain(styles.entity_assignments.values())
+        .collect();
+    (table.entries.iter())
+        .map(|(_, handle)| *handle)
+        .filter(|handle| {
+            named_out(document, *handle)
+                .is_some_and(|style| style == Style::Normal || assigned.contains(&&style))
+        })
+        .collect()
 }
 
 fn default_out(document: &Document) -> Option<Style> {

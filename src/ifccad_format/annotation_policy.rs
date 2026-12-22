@@ -313,21 +313,11 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         }),
     }
     .into_option();
-    // A drawing that names a current scale its scale list lacks (one made
-    // without a SCALE object for it) has no current scale to send.
+    // A name the scale list lacks (a drawing made without a SCALE object for
+    // it) stays the variable it is, among the CAD records.
     let current = variable(document, "CANNOSCALE")?.and_then(|name| {
-        let id = writer
-            .drawing
-            .annotation_scales
-            .iter()
-            .find(|s| s.name == name)
-            .map(|s| s.id);
-        if id.is_none() {
-            writer
-                .losses
-                .note("a current annotation scale missing from the scale list");
-        }
-        id
+        let scales = &writer.drawing.annotation_scales;
+        scales.iter().find(|s| s.name == name).map(|s| s.id)
     });
     let global_visibility = flag(document, "ANNOALLVISIBLE")?.map(|v| {
         if v {

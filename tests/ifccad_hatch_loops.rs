@@ -61,17 +61,21 @@ fn noise_at_large_coordinates_is_within_the_join() {
 }
 
 #[test]
-fn a_real_gap_still_names_the_edge() {
+fn a_hatch_with_a_real_gap_returns_as_it_was() {
     let open = solid(&[
         ((0.0, 0.0), (10.0, 0.0)),
         ((10.0, 0.0), (10.0, 10.0)),
         ((10.0, 10.0), (5.0, 10.0)),
     ]);
-    let losses = hatch_losses(&open);
-    assert!(
-        losses
-            .iter()
-            .any(|m| m.contains("a line edge: join distance")),
-        "{losses:?}"
-    );
+    assert!(hatch_losses(&open).is_empty(), "{:?}", hatch_losses(&open));
+    let saved = Ifccad.export_ifccad(&open).unwrap().drawing;
+    let returned = Ifccad.import_ifccad(&saved).unwrap().document;
+    let paths = |document: &Document| {
+        let hatch = document.entities().find_map(|entity| match entity {
+            EntityType::Hatch(hatch) => Some(format!("{:?}", hatch.paths[0].edges)),
+            _ => None,
+        });
+        hatch.expect("the hatch")
+    };
+    assert_eq!(paths(&returned), paths(&open));
 }

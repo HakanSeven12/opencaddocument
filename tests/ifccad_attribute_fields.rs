@@ -122,8 +122,37 @@ fn selected_fields_reopen_durably_and_rebind_object_targets() {
     }
 }
 
+fn field_codes(d: &Document) -> Vec<String> {
+    let mut codes: Vec<_> = (d.objects.values())
+        .filter_map(|object| match object {
+            opencaddocument::objects::ObjectType::Field(field) => Some(field.code.clone()),
+            _ => None,
+        })
+        .collect();
+    codes.sort();
+    codes
+}
+
+/// The only record the drawing holds as CAD has it says why, and its fields
+/// are still there when the drawing is opened again.
+fn assert_kept_as_cad(d: &Document, host: Handle, reason: &str) {
+    let out = Ifccad.export_ifccad(d).unwrap();
+    let [record] = out.cad_records.as_slice() else {
+        panic!("{:?}", out.cad_records);
+    };
+    assert_eq!((record.handle, &*record.kind), (host, "ATTDEF"));
+    let told = record.reason.as_deref().unwrap_or_default();
+    assert!(told.contains(reason), "{told}");
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    assert!(matches!(
+        opened.get_entity(host),
+        Some(EntityType::AttributeDefinition(_))
+    ));
+    assert_eq!(field_codes(&opened), field_codes(d));
+}
+
 #[test]
-fn unsupported_evaluator_refuses_field_backed_attribute_instead_of_flattening() {
+fn unsupported_evaluator_keeps_a_field_backed_attribute_as_cad_has_it() {
     let (mut d, h, _) = field_drawing(false);
     d.set_text_field(
         h,
@@ -131,8 +160,7 @@ fn unsupported_evaluator_refuses_field_backed_attribute_instead_of_flattening() 
         vec![NewField::new("\\AcDiesel $(getvar,date)", "cached")],
     )
     .unwrap();
-    let error = Ifccad.export_ifccad(&d).unwrap_err();
-    assert!(error.to_string().contains("outside selected"), "{error}");
+    assert_kept_as_cad(&d, h, "outside selected");
 }
 
 #[test]
@@ -253,8 +281,7 @@ fn refused_evaluator_names_its_property_with_or_without_the_wrapper() {
         let (mut d, h, _) = field_drawing(false);
         d.set_text_field(h, "%<\\_FldIdx 0>%", vec![NewField::new(code, "Set")])
             .unwrap();
-        let error = Ifccad.export_ifccad(&d).unwrap_err().to_string();
-        assert!(error.contains("AcSm (SheetSet.Name)"), "{code}: {error}");
+        assert_kept_as_cad(&d, h, "AcSm (SheetSet.Name)");
     }
 }
 

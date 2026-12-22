@@ -27,7 +27,9 @@ pub use ifccad;
 #[cfg(feature = "mline-pilot")]
 pub use ifccad_format::IfccadRoundtripContext;
 #[cfg(feature = "ifccad")]
-pub use ifccad_format::{Ifccad, IfccadExportOutcome, IfccadImportOutcome, SplineExchangeTarget};
+pub use ifccad_format::{
+    Ifccad, IfccadCadRecord, IfccadExportOutcome, IfccadImportOutcome, SplineExchangeTarget,
+};
 /// The former name of [`Ifccad`].
 #[cfg(feature = "ifccad")]
 #[deprecated(note = "renamed to `Ifccad`")]

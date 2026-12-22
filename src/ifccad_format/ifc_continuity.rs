@@ -7,7 +7,7 @@ use acadrust::objects::{Dictionary, ObjectType, XRecord, XRecordEntry};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-const DICTIONARY: &str = "OPENAEC_IFC_XREF_CONTINUITY";
+pub(super) const DICTIONARY: &str = "OPENAEC_IFC_XREF_CONTINUITY";
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 240;
 

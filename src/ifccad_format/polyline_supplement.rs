@@ -353,10 +353,10 @@ impl State {
 /// allocator; no caller or arbitrary existing CAD data can enter this interval.
 pub(super) struct ImportChildren(BTreeMap<IfccadPreservationRecordId, Vec<Handle>>);
 
-pub(super) fn new_import_document(
+pub(super) fn reserve_children(
     drawing: &IfccadDocument,
-) -> Result<(Document, ImportChildren), Error> {
-    let mut document = Document::new();
+    document: &mut Document,
+) -> Result<ImportChildren, Error> {
     let state = State::from_import(drawing, &HashMap::new());
     let mut counts = Vec::new();
     let mut total = 0usize;
@@ -384,7 +384,7 @@ pub(super) fn new_import_document(
         }
         children.insert(record, handles);
     }
-    Ok((document, ImportChildren(children)))
+    Ok(ImportChildren(children))
 }
 
 pub(super) fn restore(

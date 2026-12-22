@@ -206,7 +206,8 @@ fn export_map_accounts_for_optional_ray_preservation() {
         assert!(preserved.as_opaque().is_some());
     } else {
         assert!(!typed.entity_ids.contains_key(&ray));
-        assert!(!typed.losses.is_empty());
+        assert_eq!(typed.cad_records.len(), 1);
+        assert_eq!(typed.cad_records[0].handle, ray);
     }
     let entity = typed.drawing.model.entities.first().unwrap();
     assert_eq!(typed.entity_ids[&line], entity.id());
@@ -227,11 +228,23 @@ fn import_rejects_invalid_logical_input() {
 }
 
 #[test]
-fn export_rejects_invalid_logical_output() {
+fn a_line_ifccad_refuses_stays_in_the_drawing_as_cad_has_it() {
     let (mut document, handle) = line_document();
     let EntityType::Line(line) = document.get_entity_mut(handle).unwrap() else {
         panic!("expected line");
     };
     line.start.x = f64::NAN;
-    assert!(Ifccad.export_ifccad(&document).is_err());
+    let out = Ifccad.export_ifccad(&document).unwrap();
+    assert_eq!(out.cad_records.len(), 1);
+    assert_eq!(out.cad_records[0].handle, handle);
+    let lost: Vec<_> = out.losses.iter().map(|loss| &loss.message).collect();
+    assert_eq!(
+        lost,
+        ["LINE, a value that is no number becomes 0: not converted"]
+    );
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    let Some(EntityType::Line(line)) = opened.get_entity(handle) else {
+        panic!("expected line");
+    };
+    assert_eq!(line.start.x, 0.0);
 }

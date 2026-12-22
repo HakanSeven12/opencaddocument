@@ -304,22 +304,21 @@ pub(super) fn grid_out(writer: &mut Writer<'_>, table: &Table) -> Result<IfccadT
                     },
                 });
             }
-            let contents =
-                cell.contents
-                    .iter()
-                    .enumerate()
-                    .map(|(item_index, item)| {
-                        item_out(writer, table.common.handle, (row_index, column_index), item)
-                            .map_err(|error| {
-                                annotation::invalid(&format!(
-                                    "row {}, column {}, item {}: {error}",
-                                    row_index + 1,
-                                    column_index + 1,
-                                    item_index + 1
-                                ))
-                            })
+            let contents = cell
+                .contents
+                .iter()
+                .enumerate()
+                .map(|(item_index, item)| {
+                    item_out(writer, table.common.handle, item).map_err(|error| {
+                        annotation::invalid(&format!(
+                            "row {}, column {}, item {}: {error}",
+                            row_index + 1,
+                            column_index + 1,
+                            item_index + 1
+                        ))
                     })
-                    .collect::<Result<_, _>>()?;
+                })
+                .collect::<Result<_, _>>()?;
             cells.push(IfccadTableCell {
                 layout: layout_out(cell),
                 contents,
@@ -375,7 +374,6 @@ pub(super) fn grid_out(writer: &mut Writer<'_>, table: &Table) -> Result<IfccadT
 fn item_out(
     writer: &mut Writer<'_>,
     owner: Handle,
-    cell: (usize, usize),
     item: &CellContent,
 ) -> Result<IfccadTableCellContent, Error> {
     let format = table_style::item_out(writer, item);
@@ -393,16 +391,6 @@ fn item_out(
         let id = writer
             .block(&record.name)?
             .ok_or_else(|| annotation::invalid("ineligible table cell block target"))?;
-        for message in skipped_block_members(writer, &record.name) {
-            writer.losses.retained_note(Loss {
-                handle: Some(owner),
-                message: format!(
-                    "table {owner} row {}, column {}: {message}",
-                    cell.0 + 1,
-                    cell.1 + 1
-                ),
-            });
-        }
         return Ok(IfccadTableCellContent::Block {
             block: Box::new(IfccadTableBlockContent {
                 definition_id: id,
@@ -436,33 +424,6 @@ fn item_out(
         value_format: nonempty(&item.value.format),
         format,
     })
-}
-
-fn skipped_block_members(writer: &Writer<'_>, block: &str) -> Vec<String> {
-    let mut losses = Vec::new();
-    let mut pending = vec![(block.to_owned(), Vec::<String>::new())];
-    while let Some((name, mut ancestors)) = pending.pop() {
-        if ancestors
-            .iter()
-            .any(|ancestor| ancestor.eq_ignore_ascii_case(&name))
-        {
-            continue;
-        }
-        ancestors.push(name.clone());
-        for entity in writer.document.entities_in_block(&name) {
-            if !writer.entity_ids.contains_key(&entity.common().handle) {
-                losses.push(format!(
-                    "block {} skipped {} {}",
-                    ancestors.join(" → "),
-                    entity.as_entity().entity_type(),
-                    entity.common().handle
-                ));
-            } else if let EntityType::Insert(insert) = entity {
-                pending.push((insert.block_name.clone(), ancestors.clone()));
-            }
-        }
-    }
-    losses
 }
 
 pub(super) fn value_out(value: &CellValue) -> Result<IfccadTableValue, Error> {

@@ -73,9 +73,9 @@ fn exact_projection(factors: &[IfccadAffineFactor]) -> Result<Matrix4, Error> {
     for factor in factors {
         let source = matrix(&factor.transform);
         let mut current = identity();
-        for i in 0..4 {
-            for j in 0..4 {
-                current[i][j] = exact(source.m[i][j])?;
+        for (row, values) in current.iter_mut().zip(&source.m) {
+            for (cell, value) in row.iter_mut().zip(values) {
+                *cell = exact(*value)?;
             }
         }
         if factor.operation == IfccadAffineOperation::Inverse {
@@ -86,13 +86,13 @@ fn exact_projection(factors: &[IfccadAffineFactor]) -> Result<Matrix4, Error> {
         });
     }
     let mut result = Matrix4::identity();
-    for i in 0..4 {
-        for j in 0..4 {
-            let (value, changed) = rounded(&product[i][j])?;
+    for (row, values) in result.m.iter_mut().zip(&product) {
+        for (cell, value) in row.iter_mut().zip(values) {
+            let (value, changed) = rounded(value)?;
             if changed {
                 return Err("native clip factor chain has no exact binary64 CAD projection; refusing rounded matrix baking".into());
             }
-            result.m[i][j] = value;
+            *cell = value;
         }
     }
     Ok(result)

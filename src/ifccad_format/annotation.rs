@@ -9,7 +9,9 @@ pub(super) fn read_scales(drawing: &IfccadDocument, document: &mut Document, nam
     }
     let dictionary = document.ensure_subdictionary("ACAD_SCALELIST");
     for scale in &drawing.annotation_scales {
-        let handle = document.allocate_handle();
+        let handle = names
+            .identities
+            .place(document, Domain::AnnotationScale, scale.id.0, None);
         let mut converted = Scale::new(&scale.name, scale.paper_units, scale.drawing_units);
         converted.handle = handle;
         converted.owner_handle = dictionary;
@@ -20,7 +22,10 @@ pub(super) fn read_scales(drawing: &IfccadDocument, document: &mut Document, nam
         let Some(ObjectType::Dictionary(d)) = document.objects.get_mut(&dictionary) else {
             unreachable!("ensured scale dictionary")
         };
-        d.insert(format!("*A{}", scale.id.0), handle);
+        let entry = records::scale_entry(drawing, scale.id.0)
+            .or_else(|| d.get(&scale.name).is_none().then_some(scale.name.as_str()));
+        let entry = entry.map_or_else(|| format!("*A{}", scale.id.0), str::to_owned);
+        d.insert(entry, handle);
         names.annotation_scales.insert(scale.id, handle);
     }
 }
@@ -40,7 +45,10 @@ pub(super) fn write_scales(writer: &mut Writer) -> Result<(), Error> {
         .collect::<Vec<_>>();
     scales.sort_by_key(|(handle, _)| handle.value());
     for (handle, scale) in scales {
-        let id = writer.drawing.id_counters.allocate_annotation_scale_id()?;
+        let id = match writer.identities.id(Domain::AnnotationScale, handle) {
+            Some(id) => ifccad::IfccadAnnotationScaleId(id),
+            None => writer.drawing.id_counters.allocate_annotation_scale_id()?,
+        };
         writer.annotation_scales.insert(handle, id);
         writer
             .drawing
@@ -552,7 +560,7 @@ pub(super) fn export_entity(
                 })
             })?;
             if omitted_extents {
-                writer.losses.note("MText annotation layout extents cache omitted; saved rectangle and column semantics retained");
+                writer.losses.remark("MText annotation layout extents cache omitted; saved rectangle and column semantics retained");
             }
         }
         _ => (),

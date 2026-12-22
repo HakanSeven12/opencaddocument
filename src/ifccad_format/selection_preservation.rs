@@ -141,7 +141,7 @@ pub(super) fn capture_group(
                     .unwrap_or_default();
                 for i in refused.into_iter().rev() {
                     let root = roots.remove(i);
-                    writer.losses.located_loss(
+                    writer.uncaptured.insert(
                         root.common().handle,
                         format!(
                             "{} not preserved{dependency}: {}",
@@ -211,7 +211,11 @@ pub(super) fn capture_group(
             .iter()
             .filter(|e| e.source.is_none_or(|key| reachable.contains(&key)))
         {
-            if evidence.code == CaptureEvidenceCode::ResolvedSourceDefault {
+            // The drawing names its unit, also when that is none.
+            if matches!(
+                evidence.code,
+                CaptureEvidenceCode::ResolvedSourceDefault | CaptureEvidenceCode::UnknownUnits
+            ) {
                 continue;
             }
             if evidence.code == CaptureEvidenceCode::MissingDependency {
@@ -681,7 +685,7 @@ fn restore_one(
         };
         resources.insert(r.key, ResourceAction::Create { name });
     }
-    let roots = vec![RootReconstruction {
+    let root = RootReconstruction {
         root,
         transform: SelectionPlacement::Identity,
         order,
@@ -693,40 +697,15 @@ fn restore_one(
             transparency: Some(current.transparency),
             invisible: Some(!opaque.visible),
         },
-    }];
-    let outcome = match owner {
-        Owner::Model => selection.reconstruct_available(
-            document,
-            &ReconstructionRequest {
-                model_space: document.header.model_space_block_handle,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-        Owner::Paper(layout) => selection.reconstruct_paperspace(
-            document,
-            &PaperSpaceReconstructionRequest {
-                layout,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-        Owner::Block(block_record) => selection.reconstruct_in_block_definition(
-            document,
-            &BlockDefinitionReconstructionRequest {
-                block_record,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-    }
-    .map_err(error)?;
+    };
+    let destination = match owner {
+        Owner::Model => Destination::ModelSpace(document.header.model_space_block_handle),
+        Owner::Paper(layout) => Destination::PaperSpace(layout),
+        Owner::Block(record) => Destination::BlockDefinition(record),
+    };
+    let handle = names.identities.handle(identity::Domain::Entity, opaque.id);
+    let outcome = reconstruct::restore(selection, document, destination, handle, root, &resources)
+        .map_err(error)?;
     let entity = match &outcome.roots[0].status {
         RootReconstructionStatus::Applied { entity, .. } => *entity,
         RootReconstructionStatus::Blocked { reasons } => {

@@ -40,6 +40,10 @@ const GRADIENTS: [(HatchGradientType, &str); 9] = [
 /// A hatch IFCX cannot hold is noted as a loss under its pattern name and
 /// the reason, so a drawing's report groups the rejected hatches by cause.
 pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEntityKind> {
+    // An MPOLYGON is an area of its own that is also filled.
+    if hatch.is_mpolygon {
+        return None;
+    }
     match hatch_kind(hatch, losses) {
         Ok(kind) => Some(kind),
         Err(reason) => {

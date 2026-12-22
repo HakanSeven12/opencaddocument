@@ -176,6 +176,11 @@ pub(super) fn import_all(
             .get_entity(handle)
             .ok_or_else(|| invalid("missing Dimension context owner"))?;
         let owner = owner_entity.common().owner_handle;
+        let own_picture = match owner_entity {
+            EntityType::Dimension(d) => document.block_records.get(&d.base().block_name),
+            _ => None,
+        }
+        .map(|record| record.handle);
         let chord = match owner_entity {
             acadrust::entities::EntityType::Dimension(d) => match d.as_ref() {
                 acadrust::entities::Dimension::LargeRadial(v) => v.chord_point,
@@ -206,7 +211,12 @@ pub(super) fn import_all(
         let (origin, _, rotation) = placement_in(&source.placement);
         for c in &a.contexts {
             let presentation = if let Some(p) = &c.presentation {
-                let block = if p.graphics.is_some() {
+                // The scale a dimension stands at shows its own picture.
+                let shared = own_picture
+                    .filter(|_| a.reference == Some(c.key) && p.graphics == source.graphics);
+                let block = if let Some(shared) = shared {
+                    shared
+                } else if p.graphics.is_some() {
                     let mut picture_source = source.as_ref().clone();
                     picture_source.annotation = None;
                     picture_source.graphics = p.graphics.clone();

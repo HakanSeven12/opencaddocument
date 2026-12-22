@@ -299,6 +299,7 @@ fn resources(d: &IfccadDocument) -> IfccadDocument {
         workspace_state: None,
         model_view_state: None,
         header: d.header.clone(),
+        ifcx: Default::default(),
         preservation: None,
         drawing_id: d.drawing_id,
         id_counters: d.id_counters,
@@ -336,7 +337,14 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
         model_window_handles: HashMap::new(),
         document,
         drawing: resources(drawing),
+        identities: Default::default(),
+        omitted: Vec::new(),
+        refused: HashMap::new(),
+        partial: Default::default(),
+        data_tables: HashMap::new(),
+        cad_records: Vec::new(),
         losses: Losses::default(),
+        block_losses: Losses::default(),
         layers: HashMap::new(),
         line_patterns: HashMap::new(),
         styles: HashMap::new(),
@@ -347,7 +355,10 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
         block_ids: HashMap::new(),
         entity_ids: HashMap::new(),
         hatch_sources: HashMap::new(),
+        #[cfg(feature = "mline-pilot")]
+        uncaptured: HashMap::new(),
         viewport_clips: HashMap::new(),
+        picture_blocks: HashMap::new(),
         layout_ids: HashMap::new(),
         ucs_ids: HashMap::new(),
         dim_styles: HashMap::new(),
@@ -412,7 +423,19 @@ fn stage<'a>(w: &Writer<'a>) -> Writer<'a> {
     staged.style_handles = w.style_handles.clone();
     staged.symbols = w.symbols.clone();
     staged.blocks = w.blocks.clone();
+    staged.identities = w.identities.clone();
     staged
+}
+
+/// Take over what a picture's conversion added.
+fn adopt<'a>(w: &mut Writer<'a>, staged: Writer<'a>) {
+    w.losses.merge(staged.losses);
+    w.block_losses.merge(staged.block_losses);
+    w.omitted.extend(staged.omitted);
+    w.drawing.blocks.extend(staged.drawing.blocks);
+    w.blocks = staged.blocks;
+    w.drawing.id_counters = staged.drawing.id_counters;
+    w.entity_ids.extend(staged.entity_ids);
 }
 
 fn width_loss(kind: &IfccadEntityKind) -> Option<&'static str> {
@@ -802,6 +825,7 @@ pub(super) fn capture_table(
         }
         return Ok(None);
     };
+    (w.picture_blocks).insert(record.name.to_ascii_lowercase(), handle);
     let mut staged = stage(w);
     staged.table_picture = true;
     let mut numerics = PictureNumerics::default();
@@ -850,18 +874,14 @@ pub(super) fn capture_table(
     if let Some(note) = numerics.summary(&format!("table {handle}"), Some(handle)) {
         staged.losses.retained_note(note);
     }
-    w.losses.merge(staged.losses);
-    w.drawing.blocks.extend(staged.drawing.blocks);
-    w.blocks = staged.blocks;
-    w.drawing.id_counters = staged.drawing.id_counters;
-    w.entity_ids.extend(staged.entity_ids);
+    adopt(w, staged);
     Ok(Some(IfccadDimensionGraphics {
         origin: Origin::SourceSnapshot,
         parts,
     }))
 }
 
-fn common_supported(source: &EntityCommon) -> Prepared<()> {
+fn common_supported(document: &Document, source: &EntityCommon) -> Prepared<()> {
     let mut extra = source.clone();
     let default = EntityCommon::default();
     extra.handle = default.handle;
@@ -878,6 +898,16 @@ fn common_supported(source: &EntityCommon) -> Prepared<()> {
     extra.entity_mode = None;
     extra.raw_record = None;
     extra.extended_data = Default::default();
+    // The materials named after ByLayer and ByBlock say what no material says.
+    let material = extra
+        .material_handle
+        .and_then(|handle| document.objects.get(&handle));
+    if matches!(material, Some(acadrust::objects::ObjectType::Material(material))
+        if ["ByLayer", "ByBlock"].iter().any(|name| material.name.eq_ignore_ascii_case(name)))
+    {
+        extra.material_flags = default.material_flags;
+        extra.material_handle = default.material_handle;
+    }
     if extra != default {
         return Err(unsupported(
             "picture member has unsupported common metadata",
@@ -1124,9 +1154,11 @@ fn record_metadata(
         actual.linetype_handle = None;
         actual.entity_mode = None;
         actual.raw_record = None;
+        // Nothing is drawn of a delimiter: nested primitives inherit from
+        // their INSERT or carry their own appearance.
+        actual.material_flags = baseline.material_flags;
+        actual.material_handle = baseline.material_handle;
         if qualified_order && marker {
-            // A BLOCK delimiter has no drawable color. Nested primitives
-            // inherit from their INSERT or carry their own appearance.
             actual.color = baseline.color;
         }
         if actual != baseline {
@@ -1177,7 +1209,7 @@ fn cad_part(
     path: &str,
     numerics: &mut PictureNumerics,
 ) -> Prepared<Part> {
-    common_supported(entity.common())?;
+    common_supported(w.document, entity.common())?;
     if let EntityType::Insert(insert) = entity {
         cad_block(w, &insert.block_name, active, done, path, numerics)?;
     }
@@ -1212,6 +1244,9 @@ fn cad_part(
     actual_common.raw_record = common.raw_record.clone();
     actual_common.extended_data = common.extended_data.clone();
     actual_common.linetype_scale = common.linetype_scale;
+    // Only one that says what none says gets this far.
+    actual_common.material_flags = common.material_flags;
+    actual_common.material_handle = common.material_handle;
     actual_common.invisible = common.invisible;
     if common.linetype.is_empty()
         || actual_common
@@ -1294,7 +1329,7 @@ fn cad_part(
             ));
         }
         if a.extents_width != b.extents_width || a.extents_height != b.extents_height {
-            w.losses.note(format!(
+            w.losses.remark(format!(
                 "picture member {} cached MText extents omitted",
                 common.handle
             ));
@@ -1370,6 +1405,7 @@ pub(super) fn capture(
     if base.block_name.is_empty() {
         return Ok(None);
     }
+    (w.picture_blocks).insert(base.block_name.to_ascii_lowercase(), base.common.handle);
     let mut staged = stage(w);
     let mut numerics = PictureNumerics::default();
     let mut prepare = || -> Prepared<Vec<Part>> {
@@ -1444,11 +1480,7 @@ pub(super) fn capture(
             ) {
                 staged.losses.retained_note(note);
             }
-            w.losses.merge(staged.losses);
-            w.drawing.blocks.extend(staged.drawing.blocks);
-            w.blocks = staged.blocks;
-            w.drawing.id_counters = staged.drawing.id_counters;
-            w.entity_ids.extend(staged.entity_ids);
+            adopt(w, staged);
             return Ok(Some(IfccadDimensionGraphics {
                 origin: Origin::SourceSnapshot,
                 parts,

@@ -96,6 +96,12 @@ fn read(drawing: &IfccadDocument) -> (Document, Vec<opencaddocument::Loss>) {
     Ifccad.read(encoded.bytes()).unwrap()
 }
 
+/// What a drawing that is opened again has in the block of its marker.
+fn members_of_arrow(bytes: &[u8]) -> usize {
+    let (document, _) = Ifccad.read(bytes).unwrap();
+    document.entities_in_block("Arrow").count()
+}
+
 fn picture(document: &Document) -> &str {
     document
         .model_space_entities()
@@ -388,7 +394,7 @@ fn font_metadata_notice_keeps_picture_text_and_preflight_checks_picture_requests
     dimension_mut(&mut drawing).graphics = Some(graphics(parts));
     let converted = Ifccad.import_ifccad(&drawing).unwrap();
     assert!(converted
-        .losses
+        .remarks
         .iter()
         .any(|l| l.message.contains("unspecified STYLE face fields")));
     let restored = Ifccad.export_ifccad(&converted.document).unwrap().drawing;
@@ -703,13 +709,16 @@ fn finite_translation_rounding_keeps_the_picture() {
             extrusion_direction: [0., 0., 1.],
         },
     )]));
-    let (document, losses) = read(&drawing);
-    assert!(!picture(&document).is_empty(), "{losses:?}");
+    let encoded = encode_ifccad_document(&drawing).unwrap();
+    let loaded = load_ifccad_bytes(encoded.bytes(), Default::default()).unwrap();
+    let opened = Ifccad.import_ifccad(loaded.document()).unwrap();
+    let (document, remarks) = (opened.document, opened.remarks);
+    assert!(!picture(&document).is_empty(), "{remarks:?}");
     assert!(
-        losses
+        remarks
             .iter()
             .any(|l| l.message.contains("retained with numerical rounding")),
-        "{losses:?}"
+        "{remarks:?}"
     );
 }
 
@@ -1113,7 +1122,7 @@ fn unresolved_picture_layer_handles_and_nonfinite_clone_state_leave_the_picture_
 }
 
 #[test]
-fn failing_marker_members_leave_no_partial_native_resource_or_picture() {
+fn failing_marker_members_leave_no_picture_and_keep_their_block() {
     let mut drawing = source();
     let definition_id = marker(
         &mut drawing,
@@ -1157,9 +1166,8 @@ fn failing_marker_members_leave_no_partial_native_resource_or_picture() {
         losses.iter().any(|l| l.message.contains("graphics")),
         "{losses:?}"
     );
-    let native = load(&bytes);
-    assert!(native.blocks.is_empty());
-    assert!(dimension(&native).graphics.is_none());
+    assert!(dimension(&load(&bytes)).graphics.is_none());
+    assert_eq!(members_of_arrow(&bytes), 1);
 }
 
 #[test]
@@ -1287,9 +1295,8 @@ fn unrepresented_marker_record_metadata_is_diagnosed_atomically() {
         losses.iter().any(|l| l.message.contains("graphics")),
         "{losses:?}"
     );
-    let native = load(&bytes);
-    assert!(dimension(&native).graphics.is_none());
-    assert!(native.blocks.is_empty());
+    assert!(dimension(&load(&bytes)).graphics.is_none());
+    assert_eq!(members_of_arrow(&bytes), 1);
 }
 
 #[test]
