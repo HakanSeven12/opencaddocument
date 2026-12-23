@@ -122,7 +122,10 @@ fn an_open_loop_beside_a_closed_one_returns_with_the_hatch() {
     assert_eq!(loops, Some(1));
     assert!(out.losses.is_empty(), "{:?}", out.losses);
     let reason = out.cad_records[0].reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("an open boundary loop left out"), "{reason}");
+    assert!(
+        reason.contains("an open boundary loop left out"),
+        "{reason}"
+    );
 
     let paths = |document: &Document| {
         let hatch = document.entities().find_map(|e| match e {

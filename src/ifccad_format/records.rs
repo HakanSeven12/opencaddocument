@@ -47,6 +47,15 @@ const CLASSES: &str = "dwg::classes";
 const XDATA: &str = "dwg::xdata";
 /// How many entities of the same owner are drawn before this one.
 const POSITION: &str = "dwg::position";
+/// The id of the block a dimension or table is drawn by, where IFCCAD cannot
+/// draw it, after the annotation scale it is for or `none`.
+const PICTURE_BLOCKS: &str = "dwg::pictureBlocks";
+/// The drawing commands a leader or tolerance is shown by, where IFCCAD
+/// cannot draw it.
+const PICTURE: &str = "dwg::picture";
+/// On a hatch: the number of a loop and the handle of an object it was drawn
+/// from, in turn, for the objects IFCCAD has no kind for.
+const SOURCES: &str = "dwg::boundarySources";
 /// The variables of the DXF header section that IFCCAD has no field for and
 /// that differ from a new document's.
 const HEADER: &str = "dwg::header";
@@ -78,13 +87,12 @@ const DICTIONARY: &str = "DICTIONARY";
 const XRECORD: &str = "XRECORD";
 
 /// Dictionaries whose content the conversion turns into IFCCAD.
-const CONVERTED_DICTIONARIES: [&str; 10] = [
+const CONVERTED_DICTIONARIES: [&str; 9] = [
     "ACAD_LAYOUT",
     "ACAD_SCALELIST",
     "ACAD_DATALINK",
     "ACAD_PLOTSTYLENAME",
     "ACAD_FIELDLIST",
-    "ACAD_FIELD",
     "ACAD_FILTER",
     "AcDbContextDataManager",
     ifc_continuity::DICTIONARY,
@@ -106,6 +114,28 @@ const CONVERTED_APPLICATIONS: [&str; 8] = [
     ifcx_content::APPLICATION,
 ];
 
+/// The applications that say how an object adapts to a drawing scale.
+const ANNOTATION_APPLICATIONS: [&str; 2] = ["AcadAnnotative", "AcadAnnoPO"];
+
+/// Whether IFCCAD can say of the entity at `handle` that it adapts to a scale.
+fn adapts_to_scale(document: &Document, handle: Handle) -> bool {
+    // An attribute of a block is no entity of the drawing itself.
+    document.get_entity(handle).is_none_or(|entity| {
+        matches!(
+            entity,
+            EntityType::Insert(_)
+                | EntityType::Text(_)
+                | EntityType::MText(_)
+                | EntityType::AttributeDefinition(_)
+                | EntityType::Dimension(_)
+                | EntityType::Leader(_)
+                | EntityType::MultiLeader(_)
+                | EntityType::Tolerance(_)
+                | EntityType::Hatch(_)
+        )
+    })
+}
+
 fn is_one_of(names: &[&str], name: &str) -> bool {
     names.iter().any(|known| known.eq_ignore_ascii_case(name))
 }
@@ -120,7 +150,6 @@ fn is_converted(object: &ObjectType) -> bool {
             | ObjectType::TableTemplate(_)
             | ObjectType::ObjectContextData(_)
             | ObjectType::SpatialFilter(_)
-            | ObjectType::Field(_)
             | ObjectType::FieldList(_)
     )
 }
@@ -466,6 +495,36 @@ macro_rules! with_own_ties {
     };
 }
 
+/// Name the owner of what a conversion puts in an extension dictionary.
+fn set_owner(object: &mut ObjectType, owner: Handle) {
+    match object {
+        ObjectType::Dictionary(object) => object.owner = owner,
+        ObjectType::XRecord(object) => object.owner = owner,
+        _ => {}
+    }
+}
+
+/// Add the boundary sources in `lines` to a hatch.
+fn add_sources(document: &mut Document, hatch: Handle, lines: &Value) -> Option<()> {
+    let (pairs, []) = lines.as_array()?.as_chunks::<2>() else {
+        return None;
+    };
+    for [index, source] in pairs {
+        let source = parse_handle(source.as_str()?)?;
+        let index: usize = index.as_str()?.parse().ok()?;
+        if document.get_entity(source).is_none() {
+            continue;
+        }
+        let Some(EntityType::Hatch(hatch)) = document.get_entity_mut(hatch) else {
+            return None;
+        };
+        if let Some(path) = hatch.paths.get_mut(index) {
+            path.boundary_handles.push(source);
+        }
+    }
+    Some(())
+}
+
 /// What watches the object at `handle`.
 fn watchers(document: &Document, handle: Handle) -> Vec<Handle> {
     let own = (document.objects.get(&handle))
@@ -530,8 +589,9 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         pending: Vec::new(),
         lost: BTreeMap::new(),
         owned,
-        styles: (writer.multi_leader_styles.keys())
+        native: (writer.multi_leader_styles.keys())
             .chain(writer.table_styles.keys())
+            .chain(&writer.fields)
             .copied()
             .collect(),
         held: (writer.table_data_links.keys().copied())
@@ -699,6 +759,43 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             reason: refused.get(&handle).cloned(),
         })
         .collect();
+    let mut sources: BTreeMap<u64, Lines> = BTreeMap::new();
+    for (id, index, source) in std::mem::take(&mut writer.hatch_sources_kept) {
+        if document.get_entity(source).is_some() {
+            let lines = sources.entry(id).or_default();
+            lines.extend([index.to_string(), handle_text(source)]);
+        }
+    }
+    for (id, lines) in sources {
+        export.set(&format!("{prefix}/e{id}"), SOURCES, json!(lines));
+    }
+    let mut drawn = Vec::new();
+    let mut blocks: BTreeMap<&String, Lines> = BTreeMap::new();
+    for (handle, picture) in std::mem::take(&mut writer.pictures_kept) {
+        let Some(path) = paths.get(&handle) else {
+            continue;
+        };
+        match picture.saved {
+            Saved::Commands(bytes) => export.set(path, PICTURE, json!(hex(&bytes))),
+            Saved::Block { record, scale } => match paths.get(&record) {
+                Some(block) => {
+                    let id = block.rsplit('/').next().unwrap_or_default().to_owned();
+                    (blocks.entry(path).or_default()).extend([picture_scale(scale), id]);
+                }
+                None => {
+                    export.lose(format!("picture: {}", picture.reason));
+                    continue;
+                }
+            },
+        }
+        drawn.push((handle, format!("picture: {}", picture.reason)));
+    }
+    for (path, blocks) in blocks {
+        export.set(path, PICTURE_BLOCKS, json!(blocks));
+    }
+    for (handle, reason) in drawn {
+        note_record(writer, handle, reason);
+    }
     for (name, count) in export.lost {
         for _ in 0..count {
             writer.losses.note(name.clone());
@@ -827,6 +924,70 @@ fn overrides(writer: &Writer, given: Structure) -> Result<Vec<(String, Lines, Li
     Ok(overrides)
 }
 
+/// Tell that IFCCAD lacks something of an entity that travels beside it.
+fn note_record(writer: &mut Writer, handle: Handle, reason: String) {
+    let known = (writer.cad_records.iter_mut()).find(|record| record.handle == handle);
+    if let Some(known) = known {
+        known.reason = Some(match known.reason.take() {
+            Some(first) => format!("{first}; {reason}"),
+            None => reason,
+        });
+        return;
+    }
+    writer.cad_records.push(IfccadCadRecord {
+        handle,
+        kind: kind_of(writer.document, handle),
+        reason: Some(reason),
+    });
+}
+
+/// The saved picture of an entity that IFCCAD cannot draw.
+pub(super) struct Picture {
+    pub(super) saved: Saved,
+    pub(super) reason: String,
+}
+
+pub(super) enum Saved {
+    /// A block, for the annotation scale it is meant for if for one only.
+    Block {
+        record: Handle,
+        scale: Option<ifccad::IfccadAnnotationScaleId>,
+    },
+    Commands(Vec<u8>),
+}
+
+fn picture_scale(scale: Option<ifccad::IfccadAnnotationScaleId>) -> String {
+    scale.map_or_else(|| "none".to_owned(), |scale| scale.0.to_string())
+}
+
+fn entity_node(drawing: &IfccadDocument, id: u64) -> Option<&IfcxNode> {
+    (drawing.ifcx.nodes).get(&format!("/cad/d{}/e{id}", drawing.drawing_id))
+}
+
+/// The block that entity `id` is drawn by, where IFCCAD does not draw it.
+pub(super) fn picture_block(
+    drawing: &IfccadDocument,
+    names: &Names,
+    id: u64,
+    scale: Option<ifccad::IfccadAnnotationScaleId>,
+) -> Option<String> {
+    let blocks = (entity_node(drawing, id)?.attributes).get(PICTURE_BLOCKS)?;
+    let (pairs, _) = blocks.as_array()?.as_chunks::<2>();
+    let scale = picture_scale(scale);
+    let [_, block] = pairs.iter().find(|[at, _]| at.as_str() == Some(&scale))?;
+    names.blocks.get(&block.as_str()?.parse().ok()?).cloned()
+}
+
+/// The drawing commands of entity `id`, where IFCCAD does not draw it.
+pub(super) fn picture_commands(drawing: &IfccadDocument, id: u64) -> Option<Vec<u8>> {
+    bytes(
+        entity_node(drawing, id)?
+            .attributes
+            .get(PICTURE)?
+            .as_str()?,
+    )
+}
+
 /// Keep what the entities in `writer.partial` say that the finished drawing
 /// does not. Only opening that drawing tells what it says of them.
 pub(super) fn export_partial(writer: &mut Writer) {
@@ -835,7 +996,6 @@ pub(super) fn export_partial(writer: &mut Writer) {
         return;
     }
     let residues = partial_residues(writer, &partial).unwrap_or_default();
-    let nodes = &mut writer.drawing.ifcx;
     for (handle, missed) in partial {
         let Some((values, instead_of)) = residues.get(&handle) else {
             missed.into_iter().for_each(|what| writer.losses.note(what));
@@ -843,6 +1003,7 @@ pub(super) fn export_partial(writer: &mut Writer) {
         };
         let id = writer.entity_ids[&handle];
         let path = format!("/cad/d{}/e{id}", writer.drawing.drawing_id);
+        let nodes = &mut writer.drawing.ifcx;
         let attributes = &mut nodes.nodes.entry(path).or_default().attributes;
         for (name, lines) in [(VALUES, values), (INSTEAD_OF, instead_of)] {
             // The settings a dimension has of its own come last.
@@ -854,11 +1015,7 @@ pub(super) fn export_partial(writer: &mut Writer) {
                 nodes.schemas.insert(name.to_owned(), schema);
             }
         }
-        writer.cad_records.push(IfccadCadRecord {
-            handle,
-            kind: kind_of(writer.document, handle),
-            reason: Some(missed.join("; ")),
-        });
+        note_record(writer, handle, missed.join("; "));
     }
     writer.cad_records.sort_by_key(|record| record.handle);
 }
@@ -1022,6 +1179,10 @@ fn converted_paths(writer: &Writer, prefix: &str) -> Vec<(Handle, String)> {
             Some((ucs.handle, format!("{prefix}/ucs/{}", id.0)))
         }))
         .chain(
+            (writer.annotation_views.iter())
+                .map(|(handle, id)| (*handle, format!("{prefix}/annotationView/{}", id.0))),
+        )
+        .chain(
             writer
                 .table_styles
                 .iter()
@@ -1058,8 +1219,8 @@ struct Export<'a> {
     lost: BTreeMap<String, usize>,
     /// Objects by the record that owns them.
     owned: HashMap<Handle, Vec<Handle>>,
-    /// The table and leader styles IFCCAD holds.
-    styles: HashSet<Handle>,
+    /// The table and leader styles and the fields IFCCAD holds.
+    native: HashSet<Handle>,
     /// What else the converted drawing holds of objects no record is made for.
     held: HashSet<Handle>,
     /// Whether what follows belongs to records kept as CAD has them. Nothing
@@ -1095,8 +1256,14 @@ impl Export<'_> {
 
     /// Whether IFCCAD holds `object`, or every program builds it anew.
     fn is_covered(&self, handle: Handle, object: &ObjectType) -> bool {
-        let converted = || is_converted(object) || self.styles.contains(&handle);
+        let converted = || is_converted(object) || self.native.contains(&handle);
         !self.whole && converted() || self.document.is_unwritten_object(object)
+    }
+
+    /// Whether the conversion leaves what `application` says of an object.
+    fn is_unread_application(&self, application: &str) -> bool {
+        let read_from_records = application.eq_ignore_ascii_case(ifcx_content::APPLICATION);
+        !read_from_records && (self.whole || !is_one_of(&CONVERTED_APPLICATIONS, application))
     }
 
     fn lose(&mut self, what: impl Into<String>) {
@@ -1146,9 +1313,12 @@ impl Export<'_> {
                 (document.layers.iter())
                     .any(|layer| layer.handle == handle && layer.transparency.is_opaque())
             };
+            // IFCCAD says of the kinds that adapt to a scale alone whether they do.
+            let is_rigid = entity.is_some() && !adapts_to_scale(document, handle);
             let lines = xdata_lines(data.records().iter().filter(|record| {
                 let name = &record.application_name;
-                (!is_one_of(&CONVERTED_APPLICATIONS, name)
+                (self.is_unread_application(name)
+                    || is_rigid && is_one_of(&ANNOTATION_APPLICATIONS, name)
                     || name.eq_ignore_ascii_case(TRANSPARENCY)
                         && entity.is_none()
                         && opaque_layer())
@@ -1279,7 +1449,7 @@ impl Export<'_> {
                 .is_some_and(|entity| dwg::foreign_entity(entity).is_some())
         });
         let raw = dwg::encode(document, foreign_objects.chain(foreign_entities).copied())?;
-        if !raw.is_empty() {
+        if !raw.is_empty() || dwg::has_own_classes(document) {
             self.set(&drawing, CLASSES, dwg::classes_value(document));
         }
         objects.retain(|handle| !raw.contains_key(handle));
@@ -1423,9 +1593,9 @@ fn schema(name: &str) -> Option<Value> {
     let text = || json!({ "dataType": "String" });
     let texts = || json!({ "dataType": "Array", "arrayRestrictions": { "value": { "dataType": "String" } } });
     let value = match name {
-        TYPE | ENTRY | BODY => text(),
+        TYPE | ENTRY | BODY | PICTURE => text(),
         VALUES | XDATA | HEADER | HANDLES | INSTEAD_OF | REACTORS | PROPERTIES
-        | DIMENSION_VARIABLES | SHAPE | FILES => texts(),
+        | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS => texts(),
         POSITION => json!({ "dataType": "Integer" }),
         RECORD => dwg::record_schema(),
         CLASSES => dwg::classes_schema(),
@@ -1589,6 +1759,10 @@ impl Placed<'_> {
             "modelWindow" => {
                 let id = ifccad::IfccadModelWindowId(id);
                 self.names.model_window_handles.get(&id).copied()
+            }
+            "annotationView" => {
+                let id = ifccad::IfccadAnnotationViewId(id);
+                self.names.annotation_views.get(&id).copied()
             }
             "ucs" => {
                 let name = self.names.ucs.get(&IfccadUcsId(id))?;
@@ -1778,6 +1952,7 @@ pub(super) fn import(
         }
     }
     image::link_definitions(document);
+    register_fields(document);
     for (handle, mut watchers) in std::mem::take(&mut import.watched) {
         for watcher in &mut watchers {
             *watcher = import.moved.get(watcher).copied().unwrap_or(*watcher);
@@ -1807,6 +1982,29 @@ pub(super) fn import(
         }
     }
     Ok(())
+}
+
+/// Put the fields that came as records in the list a drawing updates them from.
+fn register_fields(document: &mut Document) {
+    let listed: HashSet<Handle> = (document.objects.values())
+        .filter_map(|object| match object {
+            ObjectType::FieldList(list) => Some(&list.fields),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect();
+    let mut fields: Vec<_> = (document.objects.iter())
+        .filter(|(handle, _)| !listed.contains(handle))
+        .filter_map(|(_, object)| match object {
+            ObjectType::Field(field) => Some(field.as_ref().clone()),
+            _ => None,
+        })
+        .collect();
+    if !fields.is_empty() {
+        fields.sort_unstable_by_key(|field| field.handle);
+        document.register_fields(fields);
+    }
 }
 
 struct Import<'a> {
@@ -2000,6 +2198,11 @@ impl<'a> Import<'a> {
                 self.losses.note("malformed entity properties");
             }
         }
+        if let Some(lines) = node.attributes.get(SOURCES) {
+            if add_sources(document, handle, lines).is_none() {
+                self.losses.note("malformed boundary sources of a hatch");
+            }
+        }
         if let Some(value) = node.attributes.get(XDATA) {
             match pairs(value).and_then(|pairs| xdata_records(&pairs)) {
                 Some(records) => self.attach_xdata(document, handle, records),
@@ -2009,11 +2212,12 @@ impl<'a> Import<'a> {
         if let Some((id, path)) = node.children.get(EXTENSION).and_then(|p| self.record(p)) {
             self.placed_nodes.insert(path);
             let dictionary = &self.nodes[path];
-            let target = self.extension(document, handle).unwrap_or_else(|| {
-                let target = self.new_dictionary(document, handle, id, dictionary);
-                self.set_extension(document, handle, target);
-                target
-            });
+            let existing = self.extension(document, handle);
+            let target = self.new_dictionary(document, handle, id, dictionary);
+            if let Some(existing) = existing {
+                self.take_over(document, existing, target);
+            }
+            self.set_extension(document, handle, target);
             self.moved.insert(Handle::new(id), target);
             self.entries(document, dictionary, target);
         }
@@ -2072,6 +2276,22 @@ impl<'a> Import<'a> {
             .objects
             .insert(handle, ObjectType::Dictionary(dictionary));
         handle
+    }
+
+    /// Give `target` what the conversion had put in the dictionary `made` for
+    /// the same object.
+    fn take_over(&self, document: &mut Document, made: Handle, target: Handle) {
+        let Some(ObjectType::Dictionary(made)) = document.objects.remove(&made) else {
+            return;
+        };
+        for (_, handle) in &made.entries {
+            if let Some(object) = document.objects.get_mut(handle) {
+                set_owner(object, target);
+            }
+        }
+        if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&target) {
+            dictionary.entries = made.entries;
+        }
     }
 
     /// Fill the dictionary at `target` with the records under `node`.

@@ -96,12 +96,6 @@ fn read(drawing: &IfccadDocument) -> (Document, Vec<opencaddocument::Loss>) {
     Ifccad.read(encoded.bytes()).unwrap()
 }
 
-/// What a drawing that is opened again has in the block of its marker.
-fn members_of_arrow(bytes: &[u8]) -> usize {
-    let (document, _) = Ifccad.read(bytes).unwrap();
-    document.entities_in_block("Arrow").count()
-}
-
 fn picture(document: &Document) -> &str {
     document
         .model_space_entities()
@@ -148,6 +142,34 @@ fn add_picture(document: &mut Document, parts: Vec<EntityType>) {
 fn picture_dropped(document: &Document) -> bool {
     let (_, losses) = Ifccad.write(document).unwrap();
     losses.iter().any(|loss| loss.message.contains("graphics"))
+}
+
+/// Writing leaves the picture to the block it is, which is there whole when the
+/// drawing is opened again. Returns that drawing and the reason given.
+fn picture_kept_as_block(document: &Document) -> (Document, String) {
+    let outcome = Ifccad.export_ifccad(document).unwrap();
+    let is_picture = |loss: &opencaddocument::Loss| {
+        loss.message.contains("graphics") || loss.message.contains("picture")
+    };
+    assert!(
+        !outcome.losses.iter().any(is_picture),
+        "{:?}",
+        outcome.losses
+    );
+    let reason = (outcome.cad_records.iter())
+        .find_map(|record| {
+            let reason = record.reason.as_ref()?;
+            reason.starts_with("picture: ").then(|| reason.clone())
+        })
+        .expect("a picture that is kept is said to be");
+    let (bytes, _) = Ifccad.write(document).unwrap();
+    assert!(dimension(&load(&bytes)).graphics.is_none());
+    let (back, _) = Ifccad.read(&bytes).unwrap();
+    assert_eq!(
+        back.entities_in_block(picture(&back)).count(),
+        document.entities_in_block(picture(document)).count()
+    );
+    (back, reason)
 }
 
 fn line() -> EntityType {
@@ -245,19 +267,15 @@ fn absent_empty_and_generated_empty_remain_distinct() {
 }
 
 #[test]
-fn a_bad_sibling_omits_the_whole_picture() {
+fn a_bad_sibling_leaves_the_whole_picture_to_its_block() {
     let (mut document, _) = read(&source());
     let mut bad = Line::from_points(Vector3::new(0., 0., 0.), Vector3::new(1., 0., 0.));
     bad.common.shadow_flags = 1; // thickness is supported by the new profile.
     add_picture(&mut document, vec![line(), EntityType::Line(bad)]);
-    let (bytes, losses) = Ifccad.write(&document).unwrap();
-    assert!(
-        losses.iter().any(|l| l.message.contains("graphics")),
-        "{losses:?}"
-    );
-    let restored = load(&bytes);
-    assert!(dimension(&restored).graphics.is_none());
-    assert!(restored.blocks.is_empty());
+    let (back, _) = picture_kept_as_block(&document);
+    let flags = back.entities_in_block(picture(&back));
+    let flags: Vec<u8> = flags.map(|entity| entity.common().shadow_flags).collect();
+    assert_eq!(flags, [0, 1]);
 }
 
 fn simple_parts(drawing: &IfccadDocument) -> Vec<IfccadDimensionGraphicsPart> {
@@ -589,7 +607,7 @@ fn translated_and_rotated_dimension_frames_keep_owner_geometry() {
 }
 
 #[test]
-fn arbitrary_picture_member_xdata_is_a_located_metadata_loss() {
+fn arbitrary_picture_member_xdata_stays_with_the_picture() {
     use opencaddocument::acadrust::xdata::{ExtendedDataRecord, XDataValue};
     let (mut document, _) = read(&source());
     let mut member = line();
@@ -598,20 +616,18 @@ fn arbitrary_picture_member_xdata_is_a_located_metadata_loss() {
     member.common_mut().extended_data.add_record(record);
     add_picture(&mut document, vec![member]);
     let original = document.clone();
-    let (bytes, losses) = Ifccad.write(&document).unwrap();
+    let (back, reason) = picture_kept_as_block(&document);
     assert_eq!(document, original);
-    assert!(dimension(&load(&bytes)).graphics.is_some(), "{losses:?}");
-    assert!(
-        losses.iter().any(|l| l.message.contains("graphics")
-            && l.message.contains("p0")
-            && l.message.contains("SYNTHETIC_LINKS")
-            && l.message.contains("XDATA")),
-        "{losses:?}"
-    );
+    for part in ["p0", "SYNTHETIC_LINKS", "XDATA"] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    let member = back.entities_in_block(picture(&back)).next().unwrap();
+    let data = &member.common().extended_data;
+    assert!(data.get_record("SYNTHETIC_LINKS").is_some());
 }
 
 #[test]
-fn canvas_background_mtext_retains_layout_and_diagnoses_dormant_colour() {
+fn canvas_background_mtext_retains_layout_and_dormant_colour() {
     use opencaddocument::acadrust::entities::{LineSpacingStyle, MText};
     use opencaddocument::acadrust::types::Color;
     for canvas in [true, false] {
@@ -630,31 +646,27 @@ fn canvas_background_mtext_retains_layout_and_diagnoses_dormant_colour() {
             b: 200,
         };
         add_picture(&mut document, vec![EntityType::MText(Box::new(text))]);
-        let (bytes, losses) = Ifccad.write(&document).unwrap();
-        assert!(dimension(&load(&bytes)).graphics.is_some(), "{losses:?}");
-        let (back, _) = Ifccad.read(&bytes).unwrap();
+        let back = if canvas {
+            // IFCCAD has no word for a colour that is not in use.
+            picture_kept_as_block(&document).0
+        } else {
+            let (bytes, losses) = Ifccad.write(&document).unwrap();
+            assert!(dimension(&load(&bytes)).graphics.is_some(), "{losses:?}");
+            Ifccad.read(&bytes).unwrap().0
+        };
         let EntityType::MText(t) = back.entities_in_block(picture(&back)).next().unwrap() else {
             panic!()
         };
         assert!((t.line_spacing_factor - 1.1425788497217069).abs() * t.height < 1e-7);
         assert_eq!(t.background_fill_flags, if canvas { 3 } else { 1 });
-        if canvas {
-            assert!(
-                losses
-                    .iter()
-                    .any(|l| l.message.contains("background colour")),
-                "{losses:?}"
-            );
-        } else {
-            assert_eq!(
-                t.background_color,
-                Color::Rgb {
-                    r: 200,
-                    g: 200,
-                    b: 200
-                }
-            );
-        }
+        assert_eq!(
+            t.background_color,
+            Color::Rgb {
+                r: 200,
+                g: 200,
+                b: 200
+            }
+        );
     }
 }
 
@@ -674,18 +686,16 @@ fn rotated_mtext_picture_keeps_direction_anchor_and_native_dimension() {
             &mut document,
             vec![EntityType::MText(Box::new(text.clone()))],
         );
-        let (bytes, losses) = Ifccad.write(&document).unwrap();
-        assert!(dimension(&load(&bytes)).graphics.is_some(), "{losses:?}");
-        if angle == 2.6 {
-            assert!(
-                losses
-                    .iter()
-                    .any(|l| l.message.contains("inactive MText angle")),
-                "{losses:?}"
-            );
-        }
-        let (back, losses) = Ifccad.read(&bytes).unwrap();
-        assert!(!picture(&back).is_empty(), "{losses:?}");
+        let back = if angle == 2.6 {
+            let (back, reason) = picture_kept_as_block(&document);
+            assert!(reason.contains("inactive MText angle"), "{reason}");
+            back
+        } else {
+            let (bytes, losses) = Ifccad.write(&document).unwrap();
+            assert!(dimension(&load(&bytes)).graphics.is_some(), "{losses:?}");
+            Ifccad.read(&bytes).unwrap().0
+        };
+        assert!(!picture(&back).is_empty());
         let EntityType::MText(t) = back.entities_in_block(picture(&back)).next().unwrap() else {
             panic!()
         };
@@ -723,12 +733,12 @@ fn finite_translation_rounding_keeps_the_picture() {
 }
 
 #[test]
-fn unsupported_visual_common_state_still_drops_atomically() {
+fn unsupported_visual_common_state_leaves_the_picture_to_its_block() {
     let (mut document, _) = read(&source());
     let mut member = line();
     member.common_mut().shadow_flags = 1;
     add_picture(&mut document, vec![line(), member]);
-    assert!(picture_dropped(&document));
+    picture_kept_as_block(&document);
 }
 
 #[test]
@@ -737,7 +747,7 @@ fn dangling_picture_links_and_nonfinite_picture_coordinates_leave_the_picture_ou
     let mut bad = Line::from_points(Vector3::new(f64::NAN, 0., 0.), Vector3::new(1., 0., 0.));
     bad.common.layer = "0".into();
     add_picture(&mut document, vec![EntityType::Line(bad)]);
-    assert!(picture_dropped(&document));
+    picture_kept_as_block(&document);
     let handle = document
         .model_space_entities()
         .find_map(|e| match e {
@@ -928,12 +938,9 @@ fn root_picture_metadata_is_not_silently_discarded() {
     let (mut document, _) = read(&source());
     add_picture(&mut document, vec![line()]);
     document.block_records.get_mut("*D1").unwrap().description = "Authored description".into();
-    let (bytes, losses) = Ifccad.write(&document).unwrap();
-    assert!(
-        losses.iter().any(|l| l.message.contains("graphics")),
-        "{losses:?}"
-    );
-    assert!(dimension(&load(&bytes)).graphics.is_none());
+    let (back, _) = picture_kept_as_block(&document);
+    let record = back.block_records.get(picture(&back)).unwrap();
+    assert_eq!(record.description, "Authored description");
 }
 
 #[test]
@@ -949,7 +956,7 @@ fn nonfinite_late_sibling_cannot_be_hidden_by_an_unsupported_earlier_sibling() {
         &mut document,
         vec![EntityType::Line(unsupported), EntityType::Line(invalid)],
     );
-    assert!(picture_dropped(&document));
+    picture_kept_as_block(&document);
 }
 
 #[test]
@@ -1087,7 +1094,7 @@ fn positive_pictures_in_paper_and_block_owners_keep_scope_positions() {
 }
 
 #[test]
-fn unresolved_picture_layer_handles_and_nonfinite_clone_state_leave_the_picture_out() {
+fn unresolved_picture_layer_handles_and_nonfinite_clone_state_leave_the_picture_to_its_block() {
     let (mut document, _) = read(&source());
     add_picture(&mut document, vec![line()]);
     let member = document
@@ -1101,7 +1108,7 @@ fn unresolved_picture_layer_handles_and_nonfinite_clone_state_leave_the_picture_
         .unwrap()
         .common_mut()
         .layer_handle = Some(opencaddocument::Handle::new(0xffff_ffff));
-    assert!(picture_dropped(&document));
+    picture_kept_as_block(&document);
     document
         .get_entity_mut(member)
         .unwrap()
@@ -1118,11 +1125,11 @@ fn unresolved_picture_layer_handles_and_nonfinite_clone_state_leave_the_picture_
         panic!()
     };
     d.base_mut().insertion_rotation = f64::NAN;
-    assert!(picture_dropped(&document));
+    picture_kept_as_block(&document);
 }
 
 #[test]
-fn failing_marker_members_leave_no_picture_and_keep_their_block() {
+fn failing_marker_members_leave_the_picture_and_the_marker_to_their_blocks() {
     let mut drawing = source();
     let definition_id = marker(
         &mut drawing,
@@ -1161,13 +1168,8 @@ fn failing_marker_members_leave_no_picture_and_keep_their_block() {
         panic!()
     };
     line.common.shadow_flags = 1; // unsupported common metadata.
-    let (bytes, losses) = Ifccad.write(&document).unwrap();
-    assert!(
-        losses.iter().any(|l| l.message.contains("graphics")),
-        "{losses:?}"
-    );
-    assert!(dimension(&load(&bytes)).graphics.is_none());
-    assert_eq!(members_of_arrow(&bytes), 1);
+    let (back, _) = picture_kept_as_block(&document);
+    assert_eq!(back.entities_in_block("Arrow").count(), 1);
 }
 
 #[test]
@@ -1244,7 +1246,7 @@ fn explicit_layer_zero_factoring_is_reported_even_when_current_owner_matches() {
 }
 
 #[test]
-fn an_external_draw_order_table_is_reported_instead_of_losing_its_order() {
+fn an_external_draw_order_table_stays_with_the_picture() {
     use opencaddocument::objects::{ObjectType, SortEntitiesTable};
     let (mut cad, _) = read(&source());
     add_picture(&mut cad, vec![line()]);
@@ -1252,19 +1254,24 @@ fn an_external_draw_order_table_is_reported_instead_of_losing_its_order() {
     let member = cad.entities_in_block("*D1").next().unwrap().common().handle;
     let mut order = SortEntitiesTable::for_block(root);
     order.handle = cad.allocate_handle();
+    order.owner_handle = cad.ensure_extension_dictionary(root);
     order.add_entry(member, opencaddocument::Handle::new(1234));
+    let Some(ObjectType::Dictionary(extension)) = cad.objects.get_mut(&order.owner_handle) else {
+        panic!()
+    };
+    extension.insert("ACAD_SORTENTS", order.handle);
     cad.objects
         .insert(order.handle, ObjectType::SortEntitiesTable(order));
-    let (bytes, losses) = Ifccad.write(&cad).unwrap();
-    assert!(
-        losses.iter().any(|l| l.message.contains("draw order")),
-        "{losses:?}"
-    );
-    assert!(dimension(&load(&bytes)).graphics.is_none());
+    let (back, reason) = picture_kept_as_block(&cad);
+    assert!(reason.contains("draw order"), "{reason}");
+    let block = back.block_records.get(picture(&back)).unwrap().handle;
+    assert!(back.objects.values().any(|object| {
+        matches!(object, ObjectType::SortEntitiesTable(order) if order.block_owner_handle == block)
+    }));
 }
 
 #[test]
-fn unrepresented_marker_record_metadata_is_diagnosed_atomically() {
+fn unrepresented_marker_record_metadata_stays_with_the_marker() {
     let mut drawing = source();
     let definition_id = marker(
         &mut drawing,
@@ -1290,13 +1297,10 @@ fn unrepresented_marker_record_metadata_is_diagnosed_atomically() {
     let record = cad.block_records.get_mut("Arrow").unwrap();
     record.flags.anonymous = true;
     record.preview_data = vec![1, 2, 3];
-    let (bytes, losses) = Ifccad.write(&cad).unwrap();
-    assert!(
-        losses.iter().any(|l| l.message.contains("graphics")),
-        "{losses:?}"
-    );
-    assert!(dimension(&load(&bytes)).graphics.is_none());
-    assert_eq!(members_of_arrow(&bytes), 1);
+    let (back, _) = picture_kept_as_block(&cad);
+    assert_eq!(back.entities_in_block("Arrow").count(), 1);
+    let record = back.block_records.get("Arrow").unwrap();
+    assert_eq!(record.preview_data, [1, 2, 3]);
 }
 
 #[test]
@@ -1312,15 +1316,12 @@ fn picture_header_metadata_is_diagnosed() {
         panic!()
     };
     header.description = "header-only source metadata".into();
-    let (bytes, losses) = Ifccad.write(&document).unwrap();
-    assert!(dimension(&load(&bytes)).graphics.is_none());
-    assert!(losses
-        .iter()
-        .any(|loss| loss.message.contains("header metadata")));
+    let (_, reason) = picture_kept_as_block(&document);
+    assert!(reason.contains("header metadata"), "{reason}");
 }
 
 #[test]
-fn mistyped_picture_headers_and_missing_member_handles_leave_the_picture_out() {
+fn mistyped_picture_headers_and_missing_member_handles_leave_the_picture_to_its_block() {
     for header in [false, true] {
         let (mut document, _) = read(&source());
         add_picture(&mut document, vec![line()]);
@@ -1331,6 +1332,6 @@ fn mistyped_picture_headers_and_missing_member_handles_leave_the_picture_out() {
         } else {
             record.entity_handles.push(missing);
         }
-        assert!(picture_dropped(&document), "header={header}");
+        picture_kept_as_block(&document);
     }
 }

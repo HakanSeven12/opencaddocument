@@ -410,7 +410,7 @@ fn item_out(
         let handle = item
             .field_handle
             .ok_or_else(|| annotation::invalid("missing table FIELD handle"))?;
-        let field = table_fields::capture(writer.document, handle, owner)?;
+        let field = table_fields::capture(writer, handle, owner)?;
         return Ok(IfccadTableCellContent::Field {
             field: Box::new(field),
             display: nonempty(item.value.display()),

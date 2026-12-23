@@ -7,18 +7,20 @@ use ifccad::{
     encode_ifccad_document, load_ifccad_bytes, IfccadDocument, IfccadEntity, IfccadEntityKind,
     IfcxNode,
 };
+use opencaddocument::acadrust::fields::NewField;
 use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
-    AttributeEntity, Circle, ClipBoundary, ClipMode, Dimension, DimensionAligned, EntityType,
-    ExtendedEntityData, Insert, Line, Mesh, MeshEdge, MeshFace, Polyline3D, RasterImage, Ray,
+    AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary, ClipMode, Dimension,
+    DimensionAligned, EntityType, ExtendedEntityData, Face3D, Hatch, Insert, Leader, Line, MText,
+    Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
 };
 use opencaddocument::objects::{
     Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
 };
-use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, VPort};
+use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
 use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn save(document: &Document) -> IfccadDocument {
     let saved = Ifccad.export_ifccad(document).unwrap();
@@ -818,4 +820,157 @@ fn window_layouts_saved_by_name_come_back() {
         kept.get_record("OPENINFRA_VIEW"),
         Some(&data("OPENINFRA_VIEW"))
     );
+}
+
+#[test]
+fn a_dimension_keeps_a_picture_ifccad_cannot_draw() {
+    let mut document = Document::new();
+    let mut picture = BlockRecord::new("*D1");
+    picture.flags.anonymous = true;
+    picture.handle = document.allocate_handle();
+    let owner = picture.handle;
+    document.block_records.add(picture).unwrap();
+    let mut drawn = line(2.0);
+    drawn.common_mut().owner_handle = owner;
+    (drawn.common_mut().extended_data).add_record(data("OPENINFRA_ID"));
+    let drawn = document.add_entity(drawn).unwrap();
+    let mut dimension = DimensionAligned::new(Vector3::ZERO, Vector3::new(4.0, 0.0, 0.0));
+    dimension.definition_point = Vector3::new(4.0, 1.0, 0.0);
+    dimension.base.block_name = "*D1".into();
+    let dimension = EntityType::Dimension(Box::new(Dimension::Aligned(dimension)));
+    let dimension = document.add_entity(dimension).unwrap();
+
+    let saved = save(&document);
+    let told = Ifccad.export_ifccad(&document).unwrap().cad_records;
+    assert_eq!(told[0].handle, dimension);
+    let opened = open(&save(&open(&saved)));
+
+    let Some(EntityType::Dimension(found)) = opened.get_entity(dimension) else {
+        panic!("the dimension")
+    };
+    let picture = opened.block_records.get(&found.base().block_name).unwrap();
+    assert_eq!(picture.handle, owner);
+    let drawn = opened.get_entity(drawn).unwrap().common();
+    assert_eq!(drawn.owner_handle, owner);
+    assert_eq!(drawn.extended_data.records(), [data("OPENINFRA_ID")]);
+}
+
+#[test]
+fn a_rotated_ucs_and_a_view_saved_in_it_come_back() {
+    let mut document = Document::new();
+    // The sine and cosine of thirty degrees as a program with short numbers has them.
+    let (cosine, sine) = (f64::from(0.866_025_4_f32), 0.5);
+    let mut ucs = Ucs::new("Slanted");
+    ucs.handle = document.allocate_handle();
+    ucs.origin = Vector3::new(5.0, 5.0, 0.0);
+    ucs.x_axis = Vector3::new(cosine, sine, 0.0);
+    ucs.y_axis = Vector3::new(-sine, cosine, 0.0);
+    let mut view = View::new("Front garden");
+    view.handle = document.allocate_handle();
+    view.height = 40.0;
+    view.width = 60.0;
+    view.ucs_associated = true;
+    view.ucs_origin = ucs.origin;
+    view.ucs_x_axis = ucs.x_axis;
+    view.ucs_y_axis = ucs.y_axis;
+    view.named_ucs_handle = ucs.handle;
+    document.ucss.add(ucs.clone()).unwrap();
+    document.views.add(view.clone()).unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    assert_eq!(opened.ucss.get("Slanted"), Some(&ucs));
+    assert_eq!(opened.views.get("Front garden"), Some(&view));
+}
+
+#[test]
+fn a_field_in_a_text_stays_a_field() {
+    let mut document = Document::new();
+    let text = MText::with_value("", Vector3::ZERO);
+    let text = document
+        .add_entity(EntityType::MText(Box::new(text)))
+        .unwrap();
+    let author = NewField::new("\\AcVar Author", "Someone");
+    let template = "Drawn by %<\\_FldIdx 0>%";
+    let field = (document.set_text_field(text, template, vec![author])).unwrap();
+    let field_list = |document: &Document| {
+        let mut fields = document.objects.values().filter_map(|object| match object {
+            ObjectType::FieldList(list) => Some(list.fields.clone()),
+            _ => None,
+        });
+        fields.next().map(BTreeSet::from_iter)
+    };
+
+    let opened = open(&save(&open(&save(&document))));
+
+    assert_eq!(opened.objects.get(&field), document.objects.get(&field));
+    assert_eq!(field_list(&opened), field_list(&document));
+    let (dwg, _) = Dwg.write(&opened).unwrap();
+    let (dwg, _) = Dwg.read(&dwg).unwrap();
+    assert!(matches!(
+        dwg.objects.get(&field),
+        Some(ObjectType::Field(_))
+    ));
+}
+
+/// A face, which IFCCAD has no kind for.
+fn face(document: &mut Document) -> Handle {
+    let corner = |x, y| Vector3::new(x, y, 0.0);
+    let face = Face3D::new(
+        corner(0.0, 0.0),
+        corner(4.0, 0.0),
+        corner(4.0, 4.0),
+        corner(0.0, 4.0),
+    );
+    document.add_entity(EntityType::Face3D(face)).unwrap()
+}
+
+#[test]
+fn a_hatch_keeps_the_object_it_was_drawn_from() {
+    let mut document = Document::new();
+    let face = face(&mut document);
+    let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+    let corners = corners.map(|(x, y)| Vector2::new(x, y));
+    let mut path = BoundaryPath::external();
+    path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+        corners.to_vec(),
+        true,
+    )));
+    path.boundary_handles = vec![face];
+    let mut hatch = Hatch::new();
+    hatch.is_associative = true;
+    hatch.paths = vec![path];
+    let hatch = document
+        .add_entity(EntityType::Hatch(Box::new(hatch)))
+        .unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let Some(EntityType::Hatch(found)) = opened.get_entity(hatch) else {
+        panic!("the hatch")
+    };
+    assert!(found.is_associative);
+    assert_eq!(found.paths[0].boundary_handles, [face]);
+}
+
+#[test]
+fn an_object_that_refers_to_one_ifccad_has_no_kind_for_does_not_stop_the_save() {
+    let mut document = Document::new();
+    let first = document.add_entity(line(0.0)).unwrap();
+    let face = face(&mut document);
+    let mut leader = Leader::from_vertices(vec![Vector3::ZERO, Vector3::new(3.0, 3.0, 0.0)]);
+    leader.annotation_handle = face;
+    let leader = document.add_entity(EntityType::Leader(leader)).unwrap();
+    let last = document.add_entity(line(2.0)).unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let order: Vec<_> = (opened.model_space_entities())
+        .map(|entity| entity.common().handle)
+        .collect();
+    assert_eq!(order, [first, face, leader, last]);
+    let Some(EntityType::Leader(found)) = opened.get_entity(leader) else {
+        panic!("the leader")
+    };
+    assert_eq!(found.annotation_handle, face);
 }

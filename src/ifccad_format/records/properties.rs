@@ -74,7 +74,8 @@ pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Li
     let dimensions =
         (document.dim_styles.iter()).map(move |row| (row.handle, none, row.xref_handle));
     let systems = (document.ucss.iter()).map(move |row| (row.handle, none, row.xref_handle));
-    let rows = (layers.chain(patterns).chain(texts)).chain(dimensions.chain(systems));
+    let views = (document.views.iter()).map(move |row| (row.handle, none, row.xref_handle));
+    let rows = (layers.chain(patterns).chain(texts)).chain(dimensions.chain(systems).chain(views));
     rows.filter_map(|(handle, material, reference)| {
         let lines: Lines = [(MATERIAL, material), (REFERENCE, reference)]
             .into_iter()
@@ -119,8 +120,9 @@ fn reference_mut(document: &mut Document, handle: Handle) -> Option<&mut Handle>
         .map(|row| (row.handle, &mut row.xref_block_record_handle));
     let dimensions = (document.dim_styles.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
     let systems = (document.ucss.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
+    let views = (document.views.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
     (layers.chain(patterns).chain(texts))
-        .chain(dimensions.chain(systems))
+        .chain(dimensions.chain(systems).chain(views))
         .find_map(|(row, reference)| (row == handle).then_some(reference))
 }
 

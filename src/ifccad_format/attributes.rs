@@ -458,7 +458,18 @@ pub(super) fn finish_import(
     }
     Ok(())
 }
-pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
+/// Name what the attributes of blocks belong to and what their fields read. One
+/// that names what IFCCAD has no kind for is kept as CAD has it.
+pub(super) fn finish_export(w: &mut Writer<'_>) {
+    // A definition that is left out takes along the blocks that name it.
+    for definitions in [true, false] {
+        for (handle, reason) in bind(w, definitions) {
+            w.leave_out(handle, reason);
+        }
+    }
+}
+
+fn bind(w: &mut Writer<'_>, definitions: bool) -> Vec<(Handle, String)> {
     let mut links = HashMap::new();
     for e in w.document.entities() {
         if let EntityType::Insert(i) = e {
@@ -472,6 +483,8 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
         }
     }
     let ids = &w.entity_ids;
+    let handles: HashMap<u64, Handle> = ids.iter().map(|(handle, id)| (*id, *handle)).collect();
+    let mut refused = Vec::new();
     for e in w
         .drawing
         .model
@@ -486,12 +499,12 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
         .chain(w.drawing.blocks.iter_mut().flat_map(|b| &mut b.entities))
         .filter_map(|e| e.as_native_mut())
     {
-        match &mut e.kind {
-            IfccadEntityKind::AttributeDefinition(a) => {
-                super::attribute_fields::bind(&mut a.fields, ids)?
+        let bound = match &mut e.kind {
+            IfccadEntityKind::AttributeDefinition(a) if definitions => {
+                super::attribute_fields::bind(&mut a.fields, ids)
             }
-            IfccadEntityKind::BlockInstance { attributes, .. } => {
-                for a in attributes {
+            IfccadEntityKind::BlockInstance { attributes, .. } if !definitions => {
+                attributes.iter_mut().try_for_each(|a| {
                     if let Some(h) = links.get(&a.id) {
                         a.value.definition_id = ids.get(h).copied();
                         if a.value.definition_id.is_none() {
@@ -500,11 +513,14 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
                             ));
                         }
                     }
-                    super::attribute_fields::bind(&mut a.value.fields, ids)?;
-                }
+                    super::attribute_fields::bind(&mut a.value.fields, ids)
+                })
             }
-            _ => {}
+            _ => Ok(()),
+        };
+        if let (Err(reason), Some(handle)) = (bound, handles.get(&e.id)) {
+            refused.push((*handle, reason.to_string()));
         }
     }
-    Ok(())
+    refused
 }

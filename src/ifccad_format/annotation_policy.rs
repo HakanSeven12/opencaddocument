@@ -173,13 +173,12 @@ fn scale(
     Ok(result)
 }
 fn native_scale(
-    writer: &Writer,
+    scales: &HashMap<Handle, IfccadAnnotationScaleId>,
     handle: Option<Handle>,
 ) -> Result<Option<IfccadAnnotationScaleId>, Error> {
     handle
         .map(|h| {
-            writer
-                .annotation_scales
+            scales
                 .get(&h)
                 .copied()
                 .ok_or_else(|| invalid("unresolved saved annotation-scale selection"))
@@ -300,11 +299,20 @@ pub(super) fn import(
     }
     Ok(())
 }
-pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
+/// What the drawing says of its annotations. A setting that cannot be read is
+/// told as lost: it never keeps the drawing from being saved.
+fn known<T>(losses: &mut Losses, read: Result<Option<T>, Error>) -> Option<T> {
+    read.unwrap_or_else(|reason| {
+        losses.note(reason.to_string());
+        None
+    })
+}
+
+pub(super) fn export(writer: &mut Writer) {
     let document = writer.document;
     writer.drawing.annotation_settings = IfccadDrawingAnnotationSettings {
-        insert_as_annotative: flag(document, "ANNOTATIVEDWG")?,
-        model_linetype_scaling: flag(document, "MSLTSCALE")?.map(|v| {
+        insert_as_annotative: known(&mut writer.losses, flag(document, "ANNOTATIVEDWG")),
+        model_linetype_scaling: known(&mut writer.losses, flag(document, "MSLTSCALE")).map(|v| {
             if v {
                 IfccadModelLinetypeAnnotationMode::ByAnnotationScale
             } else {
@@ -315,11 +323,11 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     .into_option();
     // A name the scale list lacks (a drawing made without a SCALE object for
     // it) stays the variable it is, among the CAD records.
-    let current = variable(document, "CANNOSCALE")?.and_then(|name| {
+    let current = known(&mut writer.losses, variable(document, "CANNOSCALE")).and_then(|name| {
         let scales = &writer.drawing.annotation_scales;
         scales.iter().find(|s| s.name == name).map(|s| s.id)
     });
-    let global_visibility = flag(document, "ANNOALLVISIBLE")?.map(|v| {
+    let global_visibility = known(&mut writer.losses, flag(document, "ANNOALLVISIBLE")).map(|v| {
         if v {
             IfccadAnnotationVisibility::All
         } else {
@@ -332,31 +340,31 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         }
         _ => None,
     });
-    let model_visibility = model_layout
-        .map(|h| visibility(document, h))
-        .transpose()?
-        .flatten();
+    let model_visibility =
+        model_layout.and_then(|h| known(&mut writer.losses, visibility(document, h)));
     if global_visibility.is_some()
         && model_visibility.is_some()
         && global_visibility != model_visibility
     {
-        return Err(invalid("conflicting Model annotation visibility backings"));
+        (writer.losses).note("ANNOALLVISIBLE, which the model says otherwise of itself");
     };
     writer.drawing.model.annotation_state = state(current, model_visibility.or(global_visibility));
     let mut paper_states = HashMap::new();
     for (handle, id) in &writer.layout_ids {
         let Some(ObjectType::Layout(layout)) = document.objects.get(handle) else {
-            return Err(invalid("missing Paper Layout selection owner"));
+            continue;
         };
-        let selection = overall(document, layout.block_record)?
-            .map(|h| scale(document, h, false, &mut writer.losses))
-            .transpose()?
-            .flatten();
+        let sheet = known(&mut writer.losses, overall(document, layout.block_record));
+        let selection = sheet.and_then(|h| {
+            let read = scale(document, h, false, &mut writer.losses);
+            known(&mut writer.losses, read)
+        });
+        let selected = native_scale(&writer.annotation_scales, selection);
         paper_states.insert(
             *id,
             state(
-                native_scale(writer, selection)?,
-                visibility(document, *handle)?,
+                known(&mut writer.losses, selected),
+                known(&mut writer.losses, visibility(document, *handle)),
             ),
         );
     }
@@ -366,8 +374,10 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     let mut viewport_scales = HashMap::new();
     for (handle, id) in &writer.entity_ids {
         if matches!(document.get_entity(*handle), Some(EntityType::Viewport(_))) {
-            let selection = scale(document, *handle, false, &mut writer.losses)?;
-            viewport_scales.insert(*id, native_scale(writer, selection)?);
+            let read = scale(document, *handle, false, &mut writer.losses);
+            let selection = known(&mut writer.losses, read);
+            let selected = native_scale(&writer.annotation_scales, selection);
+            viewport_scales.insert(*id, known(&mut writer.losses, selected));
         }
     }
     for e in writer
@@ -383,11 +393,12 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     }
     let mut view_scales = HashMap::new();
     for (handle, id) in &writer.annotation_views {
-        let selection = scale(document, *handle, true, &mut writer.losses)?;
-        view_scales.insert(*id, native_scale(writer, selection)?);
+        let read = scale(document, *handle, true, &mut writer.losses);
+        let selection = known(&mut writer.losses, read);
+        let selected = native_scale(&writer.annotation_scales, selection);
+        view_scales.insert(*id, known(&mut writer.losses, selected));
     }
     for v in &mut writer.drawing.annotation_views {
         v.annotation_scale_id = view_scales.remove(&v.id).flatten();
     }
-    Ok(())
 }

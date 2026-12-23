@@ -891,7 +891,10 @@ pub(super) fn mtext_out(writer: &mut Writer, mtext: &MText) -> Option<IfccadEnti
             }
         },
     };
-    let mut content = parse_mtext(&mtext.value);
+    let (mut content, is_understood) = parse_mtext_checked(&mtext.value);
+    if !is_understood {
+        writer.losses.note("MText codes");
+    }
     if columns.is_none() {
         for paragraph in &mut content {
             paragraph
@@ -1194,6 +1197,9 @@ fn background_out(mtext: &MText, losses: &mut Losses) -> Option<MTextBackground<
         }
     };
     let fill = if flags & 2 != 0 {
+        if mtext.background_color != MText::new().background_color {
+            losses.note("MText background colour while the canvas shows");
+        }
         MTextFill::Canvas
     } else if flags & 1 != 0 {
         match color_out(mtext.background_color) {

@@ -617,10 +617,13 @@ impl Ifccad {
             block_ids: HashMap::new(),
             entity_ids: HashMap::new(),
             hatch_sources: HashMap::new(),
+            hatch_sources_kept: Vec::new(),
             #[cfg(feature = "mline-pilot")]
             uncaptured: HashMap::new(),
             viewport_clips: HashMap::new(),
             picture_blocks: HashMap::new(),
+            pictures_kept: Vec::new(),
+            fields: HashSet::new(),
             layout_ids: HashMap::new(),
             ucs_ids: HashMap::new(),
             dim_styles: HashMap::new(),
@@ -692,6 +695,8 @@ impl Ifccad {
             }
         }
         layout::link_clips(&mut writer);
+        attributes::finish_export(&mut writer);
+        leader::link_export(&mut writer);
         let ids = &writer.entity_ids;
         let sources = &writer.hatch_sources;
         let drawing = &mut writer.drawing;
@@ -701,7 +706,7 @@ impl Ifccad {
             .iter_mut()
             .map(|paper| &mut paper.entities);
         for entities in scopes.chain(papers).chain([&mut drawing.model.entities]) {
-            link_hatches(entities, ids, sources);
+            link_hatches(entities, ids, sources, &mut writer.hatch_sources_kept);
             dimension::link_associations(
                 entities,
                 ids,
@@ -711,10 +716,8 @@ impl Ifccad {
         }
         ifc_anchors::export(&mut writer)?;
 
-        leader::link_export(&mut writer)?;
-        annotation_hatch::export_all(&mut writer)?;
-        annotation_policy::export(&mut writer)?;
-        attributes::finish_export(&mut writer)?;
+        annotation_hatch::export_all(&mut writer);
+        annotation_policy::export(&mut writer);
         table::finish_export(&mut writer);
         table_resources::bind_export(&mut writer);
         table_style::check_templates(&mut writer);
@@ -897,6 +900,7 @@ fn link_hatches(
     entities: &mut [IfccadEntity],
     ids: &HashMap<Handle, u64>,
     sources: &HashMap<u64, Vec<Vec<Handle>>>,
+    kept: &mut Vec<(u64, usize, Handle)>,
 ) {
     let eligible: std::collections::HashSet<u64> = entities
         .iter()
@@ -916,12 +920,14 @@ fn link_hatches(
         let Some(handles) = sources.get(id) else {
             continue;
         };
-        for (hatch_loop, handles) in hatch.loops.iter_mut().zip(handles) {
-            hatch_loop.source_entity_ids = handles
-                .iter()
-                .filter_map(|handle| ids.get(handle).copied())
-                .filter(|id| eligible.contains(id))
-                .collect();
+        for (index, (hatch_loop, handles)) in hatch.loops.iter_mut().zip(handles).enumerate() {
+            hatch_loop.source_entity_ids.clear();
+            for handle in handles {
+                match ids.get(handle).filter(|id| eligible.contains(id)) {
+                    Some(source) => hatch_loop.source_entity_ids.push(*source),
+                    None => kept.push((*id, index, *handle)),
+                }
+            }
         }
     }
 }
@@ -1031,7 +1037,9 @@ fn add_in(
             document,
             names,
             losses,
-        )? {
+        )?
+        .or_else(|| records::picture_block(drawing, names, entity.id, None))
+        {
             target.base_mut().block_name = name;
         }
     }
@@ -1051,6 +1059,10 @@ fn add_in(
                 target.block_name = name;
                 target.block_record_handle = Some(handle);
             }
+        } else if let Some(name) = records::picture_block(drawing, names, entity.id, None) {
+            let record = document.block_records.get(&name);
+            target.block_record_handle = record.map(|record| record.handle);
+            target.block_name = name;
         }
     }
     if let Some(picture) = picture {
@@ -1063,6 +1075,8 @@ fn add_in(
                 kind_name(&entity.kind)
             )),
         }
+    } else if let Some(commands) = records::picture_commands(drawing, entity.id) {
+        converted.common_mut().graphic_data = Some(commands);
     }
     let cad_color = converted.common().color;
     let handle = document.add_entity(converted)?;
@@ -1129,6 +1143,8 @@ struct Writer<'a> {
     entity_ids: HashMap<Handle, u64>,
     /// Boundary source handles of each hatch loop, by hatch id.
     hatch_sources: HashMap<u64, Vec<Vec<Handle>>>,
+    /// The sources IFCCAD cannot name, by hatch id and loop.
+    hatch_sources_kept: Vec<(u64, usize, Handle)>,
     /// Why an entity to be preserved is converted on its own instead.
     #[cfg(feature = "mline-pilot")]
     uncaptured: HashMap<Handle, String>,
@@ -1136,6 +1152,10 @@ struct Writer<'a> {
     viewport_clips: HashMap<Handle, Handle>,
     /// The entity each picture block belongs to, by lower-case block name.
     picture_blocks: HashMap<String, Handle>,
+    /// The pictures IFCCAD cannot draw, and the entity each belongs to.
+    pictures_kept: Vec<(Handle, records::Picture)>,
+    /// The fields IFCCAD holds, with the attribute or table they belong to.
+    fields: HashSet<Handle>,
     /// Paper layout ids by LAYOUT object handle.
     layout_ids: HashMap<Handle, u64>,
     ucs_ids: HashMap<String, IfccadUcsId>,
@@ -1201,10 +1221,21 @@ impl Writer<'_> {
         ))
     }
 
-    /// The blocks that converted dimensions and tables are drawn by.
+    /// The blocks that converted dimensions and tables are drawn by, which
+    /// IFCCAD holds as their picture.
     fn pictures(&self) -> HashSet<String> {
+        let kept: HashSet<Handle> = (self.pictures_kept.iter())
+            .filter_map(|(_, picture)| match picture.saved {
+                records::Saved::Block { record, .. } => Some(record),
+                records::Saved::Commands(_) => None,
+            })
+            .collect();
+        let is_kept = |name: &str| {
+            let record = self.document.block_records.get(name);
+            record.is_some_and(|record| kept.contains(&record.handle))
+        };
         (self.picture_blocks.iter())
-            .filter(|(_, entity)| self.entity_ids.contains_key(entity))
+            .filter(|(name, entity)| self.entity_ids.contains_key(entity) && !is_kept(name))
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -1247,6 +1278,46 @@ impl Writer<'_> {
             });
         }
         Ok(converted)
+    }
+
+    /// Leave an entity that has its place in the drawing already to the CAD
+    /// records, as [`Self::member`] does at once.
+    fn leave_out(&mut self, handle: Handle, reason: String) {
+        let Some(id) = self.entity_ids.get(&handle).copied() else {
+            return;
+        };
+        if let Some(entity) = self.document.get_entity(handle) {
+            self.forget(entity);
+        }
+        let cad = format!("/cad/d{}", self.drawing.drawing_id);
+        let blocks = (self.drawing.blocks.iter_mut())
+            .map(|block| (format!("{cad}/block/{}", block.id), &mut block.entities));
+        let papers = (self.drawing.paper_layouts.iter_mut())
+            .map(|paper| (format!("{cad}/layout/{}", paper.id), &mut paper.entities));
+        let model = &mut self.drawing.model;
+        let model = (format!("{cad}/layout/{}", model.id), &mut model.entities);
+        for (owner, entities) in blocks.chain(papers).chain([model]) {
+            let Some(mut position) = entities.iter().position(|entity| entity.id() == id) else {
+                continue;
+            };
+            entities.remove(position);
+            let mut before: Vec<_> = (self.omitted.iter())
+                .filter(|omitted| omitted.owner == owner)
+                .map(|omitted| omitted.position)
+                .collect();
+            before.sort_unstable();
+            position += (before.into_iter()).fold(0, |passed, at| {
+                passed + usize::from(at <= position + passed)
+            });
+            self.omitted.push(records::Omitted {
+                handle,
+                owner,
+                position,
+            });
+            break;
+        }
+        self.hatch_sources_kept.retain(|(hatch, ..)| *hatch != id);
+        self.refused.insert(handle, reason);
     }
 
     /// Drop what a conversion that failed had registered.
@@ -1300,7 +1371,7 @@ impl Writer<'_> {
         {
             // A picture is a block, which the record of the dimension lacks.
             let own = std::mem::take(&mut self.losses);
-            let graphics = dimension_graphics::capture(self, source, &target.placement);
+            let graphics = dimension_graphics::capture(self, source, &target.placement, None);
             let picture = std::mem::replace(&mut self.losses, own);
             self.block_losses.merge(picture);
             target.graphics = graphics?;
@@ -1314,16 +1385,15 @@ impl Writer<'_> {
             _ => None,
         };
         if let Some(picture) = picture {
-            // An unreadable saved picture is dropped, as for dimensions; the
-            // entity is still written.
-            *picture = match leader_graphics::capture(self, entity.common().graphic_data.as_deref())
-            {
-                Ok(captured) => captured,
-                Err(error) => {
-                    self.block_losses.note(format!(
-                        "{} saved picture dropped: {error}",
-                        entity.as_entity().entity_type()
-                    ));
+            let commands = entity.common().graphic_data.as_deref();
+            *picture = match (leader_graphics::capture(self, commands), commands) {
+                (Ok(captured), _) => captured,
+                (Err(reason), commands) => {
+                    let picture = records::Picture {
+                        saved: records::Saved::Commands(commands.unwrap_or_default().to_vec()),
+                        reason: reason.to_string(),
+                    };
+                    self.pictures_kept.push((entity.common().handle, picture));
                     None
                 }
             };

@@ -200,6 +200,13 @@ pub(super) fn classes_value(document: &Document) -> Value {
     document.classes.iter().map(class).collect()
 }
 
+/// Whether the file declares a class a new document lacks. No record of such
+/// a class can be written without it.
+pub(super) fn has_own_classes(document: &Document) -> bool {
+    let standard = Document::new();
+    (document.classes.iter()).any(|class| !standard.classes.contains(&class.dxf_name))
+}
+
 fn class(value: &Value) -> Option<DxfClass> {
     let text = |name: &str| value[name].as_str().map(str::to_owned);
     fn number<T: TryFrom<i64>>(value: &Value) -> Option<T> {

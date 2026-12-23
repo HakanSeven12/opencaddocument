@@ -355,10 +355,13 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
         block_ids: HashMap::new(),
         entity_ids: HashMap::new(),
         hatch_sources: HashMap::new(),
+        hatch_sources_kept: Vec::new(),
         #[cfg(feature = "mline-pilot")]
         uncaptured: HashMap::new(),
         viewport_clips: HashMap::new(),
         picture_blocks: HashMap::new(),
+        pictures_kept: Vec::new(),
+        fields: HashSet::new(),
         layout_ids: HashMap::new(),
         ucs_ids: HashMap::new(),
         dim_styles: HashMap::new(),
@@ -842,7 +845,7 @@ pub(super) fn capture_table(
                 "table picture block layout or nonzero base point",
             ));
         }
-        ordered_members(staged.document, record)?
+        let parts = ordered_members(staged.document, record)?
             .into_iter()
             .enumerate()
             .map(|(index, entity)| {
@@ -858,7 +861,9 @@ pub(super) fn capture_table(
                 part.purpose = Purpose::Display;
                 Ok(part)
             })
-            .collect()
+            .collect::<Prepared<_>>()?;
+        whole(&mut staged)?;
+        Ok(parts)
     })();
     let parts = match parts {
         Ok(parts) => parts,
@@ -867,7 +872,10 @@ pub(super) fn capture_table(
                 Problem::Unsupported(reason) => reason,
                 Problem::Invalid(error) => error.to_string(),
             };
-            w.losses.note(format!("table {handle} graphics: {reason}"));
+            match record.is_layout() {
+                true => w.losses.note(format!("table {handle} graphics: {reason}")),
+                false => keep_block(w, handle, record.handle, None, reason),
+            }
             return Ok(None);
         }
     };
@@ -898,6 +906,11 @@ fn common_supported(document: &Document, source: &EntityCommon) -> Prepared<()> 
     extra.entity_mode = None;
     extra.raw_record = None;
     extra.extended_data = Default::default();
+    // A part made from its dimension repeats what watches that dimension.
+    extra.reactors.retain(|watcher| {
+        let watcher = document.objects.get(watcher);
+        watcher.and_then(dimension::associated_dimension).is_none()
+    });
     // The materials named after ByLayer and ByBlock say what no material says.
     let material = extra
         .material_handle
@@ -1247,6 +1260,7 @@ fn cad_part(
     // Only one that says what none says gets this far.
     actual_common.material_flags = common.material_flags;
     actual_common.material_handle = common.material_handle;
+    actual_common.reactors = common.reactors.clone();
     actual_common.invisible = common.invisible;
     if common.linetype.is_empty()
         || actual_common
@@ -1400,6 +1414,7 @@ pub(super) fn capture(
     w: &mut Writer<'_>,
     dimension: &Dimension,
     placement: &IfccadPlacement,
+    scale: Option<ifccad::IfccadAnnotationScaleId>,
 ) -> Result<Option<IfccadDimensionGraphics>, Error> {
     let base = dimension.base();
     if base.block_name.is_empty() {
@@ -1468,10 +1483,9 @@ pub(super) fn capture(
                 Err(error) => return Err(error),
             }
         }
+        whole(&mut staged)?;
         Ok(parts)
     };
-    // A picture that cannot be written, malformed or not, is left out with
-    // its reason; the drawing around it still saves.
     let reason = match prepare() {
         Ok(parts) => {
             if let Some(note) = numerics.summary(
@@ -1489,9 +1503,37 @@ pub(super) fn capture(
         Err(Problem::Unsupported(reason)) => reason,
         Err(Problem::Invalid(error)) => error.to_string(),
     };
-    w.losses.note(format!(
-        "dimension {} graphics: {reason}",
-        base.common.handle
-    ));
+    match w.document.block_records.get(&base.block_name) {
+        Some(record) if !record.is_layout() => {
+            keep_block(w, base.common.handle, record.handle, scale, reason)
+        }
+        _ => w.losses.note(format!(
+            "dimension {} graphics: {reason}",
+            base.common.handle
+        )),
+    }
     Ok(None)
+}
+
+/// A picture says everything its block does, or the block goes along itself.
+fn whole(staged: &mut Writer<'_>) -> Prepared<()> {
+    let mut missed = staged.losses.take_messages();
+    missed.extend(staged.block_losses.take_messages());
+    match missed.is_empty() {
+        true => Ok(()),
+        false => Err(Problem::Unsupported(missed.join("; "))),
+    }
+}
+
+/// Leave the picture of `entity` to the block it is, as any other block.
+fn keep_block(
+    w: &mut Writer<'_>,
+    entity: Handle,
+    record: Handle,
+    scale: Option<ifccad::IfccadAnnotationScaleId>,
+    reason: String,
+) {
+    let saved = records::Saved::Block { record, scale };
+    let picture = records::Picture { saved, reason };
+    w.pictures_kept.push((entity, picture));
 }

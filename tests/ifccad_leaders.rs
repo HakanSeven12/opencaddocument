@@ -3,7 +3,7 @@
 use opencaddocument::entities::{Leader, Tolerance};
 use opencaddocument::ifccad::{self, IfccadEntity, IfccadEntityKind};
 use opencaddocument::types::Vector3;
-use opencaddocument::{Document, EntityType, Ifccad};
+use opencaddocument::{Document, EntityType, Format, Ifccad};
 
 fn physical(document: &Document, format: &str) -> Document {
     let bytes = match format {
@@ -459,7 +459,7 @@ fn independent_mleader_scale_presentation_and_oblique_content() {
 }
 
 #[test]
-fn unsupported_snapshot_is_dropped_as_a_loss() {
+fn unsupported_snapshot_is_kept_as_it_is() {
     let mut document = Document::new();
     let mut value = opencaddocument::entities::MultiLeader::with_text(
         "saved",
@@ -487,17 +487,21 @@ fn unsupported_snapshot_is_dropped_as_a_loss() {
     document
         .add_entity(EntityType::MultiLeader(Box::new(value)))
         .unwrap();
-    // The leader is still written; only its saved picture is dropped,
-    // as for a dimension's.
+    let picture = |document: &Document| {
+        document.entities().find_map(|entity| match entity {
+            EntityType::MultiLeader(leader) => leader.common.graphic_data.clone(),
+            _ => None,
+        })
+    };
     let outcome = Ifccad.export_ifccad(&document).unwrap();
-    assert!(
-        outcome
-            .losses
-            .iter()
-            .any(|loss| loss.message.contains("unsupported proxy record 999")),
-        "{:?}",
-        outcome.losses
-    );
+    assert!(outcome.losses.is_empty(), "{:?}", outcome.losses);
+    assert!(outcome.cad_records.iter().any(|record| {
+        let reason = record.reason.as_deref().unwrap_or_default();
+        reason.contains("unsupported proxy record 999")
+    }));
+    let (bytes, _) = Ifccad.write(&document).unwrap();
+    let (back, _) = Ifccad.read(&bytes).unwrap();
+    assert_eq!(picture(&back), picture(&document));
 }
 
 #[test]

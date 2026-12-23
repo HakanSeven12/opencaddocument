@@ -485,15 +485,22 @@ fn marker_in(marker: &IfccadLinePatternMarker, names: &Names) -> Option<LineType
     })
 }
 
-/// A UCS frame, if its axes are the unit, perpendicular pair IFCX requires.
+/// A UCS frame, if its axes span a plane. IFCX wants a unit, perpendicular
+/// pair; axes that are so only to a few digits become the nearest such pair,
+/// and the record of the UCS keeps the digits.
 fn frame_out(origin: Vector3, x: Vector3, y: Vector3) -> Option<CoordinateFrame3> {
-    let kernel = |v: Vector3| KernelVector::new(v.x, v.y, v.z);
-    CoordinateFrame3::try_new(
-        Point3::new(origin.x, origin.y, origin.z),
-        kernel(x),
-        kernel(y),
-    )
-    .ok()
+    let frame = |x: Vector3, y: Vector3| {
+        CoordinateFrame3::try_new(
+            Point3::new(origin.x, origin.y, origin.z),
+            KernelVector::new(x.x, x.y, x.z),
+            KernelVector::new(y.x, y.y, y.z),
+        )
+        .ok()
+    };
+    frame(x, y).or_else(|| {
+        let x = x.normalize();
+        frame(x, (y - x * x.dot(&y)).normalize())
+    })
 }
 
 /// Add `layer` to the drawing and return its id there.

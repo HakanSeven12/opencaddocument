@@ -213,7 +213,8 @@ pub(super) fn import_all(
             let presentation = if let Some(p) = &c.presentation {
                 // The scale a dimension stands at shows its own picture.
                 let shared = own_picture
-                    .filter(|_| a.reference == Some(c.key) && p.graphics == source.graphics);
+                    .filter(|_| a.reference == Some(c.key))
+                    .filter(|_| p.graphics.is_some() && p.graphics == source.graphics);
                 let block = if let Some(shared) = shared {
                     shared
                 } else if p.graphics.is_some() {
@@ -238,7 +239,9 @@ pub(super) fn import_all(
                     name.and_then(|n| document.block_records.get(&n).map(|r| r.handle))
                         .unwrap_or(Handle::NULL)
                 } else {
-                    Handle::NULL
+                    records::picture_block(drawing, names, *id, Some(c.key.scale_id))
+                        .and_then(|n| document.block_records.get(&n).map(|r| r.handle))
+                        .unwrap_or(Handle::NULL)
                 };
                 let (override_code, [dimtofl, dimosxd, dimatfit, dimtix, dimtmove]) =
                     layout(&p.layout);
@@ -343,8 +346,12 @@ pub(super) fn export_entity(
             let mut picture_source = source.as_ref().clone();
             picture_source.base_mut().block_name = name;
             let before = writer.losses.content_snapshot();
-            c.presentation.as_mut().unwrap().graphics =
-                dimension_graphics::capture(writer, &picture_source, &target.placement)?;
+            c.presentation.as_mut().unwrap().graphics = dimension_graphics::capture(
+                writer,
+                &picture_source,
+                &target.placement,
+                Some(c.key.scale_id),
+            )?;
             writer.losses.locate_new_content(
                 &before,
                 &format!(

@@ -31,6 +31,7 @@ pub(super) enum Domain {
     TableStyle,
     MultiLeaderStyle,
     AnnotationScale,
+    AnnotationView,
     Ucs,
     ModelWindow,
     Record,
@@ -301,6 +302,13 @@ pub(super) fn ids(drawing: &IfccadDocument) -> impl Iterator<Item = (Domain, u64
         )
         .chain(
             drawing
+                .annotation_views
+                .iter()
+                .map(|v| v.id.0)
+                .map(of(Domain::AnnotationView)),
+        )
+        .chain(
+            drawing
                 .ucs_definitions
                 .iter()
                 .map(|v| v.id.0)
@@ -366,6 +374,13 @@ fn handles(document: &Document) -> impl Iterator<Item = (Domain, Handle)> + '_ {
         .chain(document.ucss.iter().map(|v| v.handle).map(of(Domain::Ucs)))
         .chain(
             document
+                .views
+                .iter()
+                .map(|v| v.handle)
+                .map(of(Domain::AnnotationView)),
+        )
+        .chain(
+            document
                 .vports
                 .iter()
                 .map(|v| v.handle)
@@ -374,7 +389,7 @@ fn handles(document: &Document) -> impl Iterator<Item = (Domain, Handle)> + '_ {
 }
 
 /// The allocation counters of the ids that are handles.
-fn counters(counters: &ifccad::IfccadIdCounters) -> [u64; 12] {
+fn counters(counters: &ifccad::IfccadIdCounters) -> [u64; 13] {
     [
         counters.next_entity_id,
         counters.next_block_id,
@@ -386,6 +401,7 @@ fn counters(counters: &ifccad::IfccadIdCounters) -> [u64; 12] {
         counters.next_table_style_id,
         counters.next_multi_leader_style_id,
         counters.next_annotation_scale_id,
+        counters.next_annotation_view_id,
         counters.next_ucs_id,
         counters.next_model_window_id,
     ]
@@ -432,6 +448,7 @@ pub(super) fn raise_counters(document: &Document, counters: &mut ifccad::IfccadI
         &mut counters.next_table_style_id,
         &mut counters.next_multi_leader_style_id,
         &mut counters.next_annotation_scale_id,
+        &mut counters.next_annotation_view_id,
         &mut counters.next_ucs_id,
         &mut counters.next_model_window_id,
     ] {

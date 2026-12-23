@@ -177,7 +177,12 @@ fn unknown_or_malformed_mtext_codes_cannot_be_normalized_away() {
             dimension(&mut native).graphics.is_none(),
             "{value}: {losses:?}"
         );
-        assert!(losses.iter().any(|l| l.message.contains("graphics")));
+        let (back, _) = Ifccad.read(&bytes).unwrap();
+        let kept = back.entities().filter_map(|entity| match entity {
+            EntityType::MText(text) => Some(text.value.as_str()),
+            _ => None,
+        });
+        assert_eq!(kept.collect::<Vec<_>>(), [value], "{losses:?}");
     }
     let cad = mtext_picture(r"literal \\Zsecret;240");
     let (bytes, losses) = Ifccad.write(&cad).unwrap();
@@ -271,9 +276,7 @@ fn late_marker_failure_rolls_back_the_picture_and_keeps_its_block() {
         cad.entities_in_block("*U1").count()
     );
     assert!(
-        losses
-            .iter()
-            .any(|l| l.message.contains("graphics") && l.message.contains("not converted")),
+        !losses.iter().any(|l| l.message.contains("graphics")),
         "{losses:?}"
     );
     let remarks = Ifccad.export_ifccad(&cad).unwrap().remarks;
@@ -343,7 +346,7 @@ fn rounded_text_and_marker_frames_do_not_require_extent_proofs() {
 }
 
 #[test]
-fn overflowing_picture_output_still_omits_atomically() {
+fn overflowing_picture_output_leaves_the_picture_to_its_block() {
     let mut d = source();
     single_line(&mut d);
     let mut cad = numerics::read_native(&d);
@@ -371,13 +374,13 @@ fn overflowing_picture_output_still_omits_atomically() {
     let (bytes, losses) = Ifccad.write(&cad).unwrap();
     let mut native = numerics::strict_native(&bytes);
     assert!(dimension(&mut native).graphics.is_none());
-    assert!(
-        losses
-            .iter()
-            .any(|l| l.message.contains("nonfinite picture geometry")),
-        "{losses:?}"
-    );
-    let remarks = Ifccad.export_ifccad(&cad).unwrap().remarks;
+    assert!(losses.is_empty(), "{losses:?}");
+    let outcome = Ifccad.export_ifccad(&cad).unwrap();
+    assert!(outcome.cad_records.iter().any(|record| {
+        let reason = record.reason.as_deref().unwrap_or_default();
+        reason.contains("nonfinite picture geometry")
+    }));
+    let remarks = outcome.remarks;
     assert!(!remarks
         .iter()
         .any(|l| l.message.contains("retained with numerical rounding")));

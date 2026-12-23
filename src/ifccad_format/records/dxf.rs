@@ -864,9 +864,10 @@ pub(super) fn amend(
         line_types.xref_block_record_handle,
         text_styles.xref_block_record_handle,
         dim_styles.xref_handle,
-        ucss.xref_handle
+        ucss.xref_handle,
+        views.xref_handle
     );
-    take!(layers, line_types, text_styles, dim_styles, ucss);
+    take!(layers, line_types, text_styles, dim_styles, ucss, views);
     // Windows share one name, so each is found by its handle.
     for window in document.vports.iter_mut() {
         let new = read.vports.iter().find(|new| new.handle == window.handle);
