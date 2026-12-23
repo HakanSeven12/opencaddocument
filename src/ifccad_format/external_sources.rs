@@ -211,10 +211,21 @@ pub fn ifccad_external_source_content(
     drawing: &ifccad::IfccadDocument,
 ) -> Result<ifccad::IfccadExternalSourceContent, Error> {
     ifccad::validate_ifccad_document(drawing)?;
-    Ok(ifccad::IfccadExternalSourceContent::Ifccad {
+    Ok(native_source_content(drawing))
+}
+
+/// Read XREF identity without revalidating a strict reader result.
+pub fn loaded_ifccad_external_source_content(
+    drawing: &ifccad::LoadedIfccadDrawing,
+) -> ifccad::IfccadExternalSourceContent {
+    native_source_content(drawing.document())
+}
+
+fn native_source_content(drawing: &ifccad::IfccadDocument) -> ifccad::IfccadExternalSourceContent {
+    ifccad::IfccadExternalSourceContent::Ifccad {
         base_point: [0.; 3],
         insertion_unit: Some(drawing.length_unit.clone()),
-    })
+    }
 }
 
 /// Expected XREF identity from the physical feature/filename key, independently

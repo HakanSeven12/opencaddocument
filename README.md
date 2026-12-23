@@ -19,6 +19,12 @@ representation and converts at the edge. `Placement` is the first example:
 With the `ifccad` feature, the `Ifccad` format reads and writes IFCCAD drawings
 (IFCX syntax, `.ifcx` files) through
 [ifccad](https://github.com/OpenAEC-Foundation/ifccad):
+- For .ifccad drawings, use `ifccad::load_ifccad_drawing`, then
+  `Ifccad.import_loaded_ifccad` or, for an editing session with mline-pilot,
+  `Ifccad.import_loaded_ifccad_preserving`. Enable `ifccad-zstd` to support the
+  compressed JSON and CBOR choices. Reuse the immutable reader result when
+  extracting XREF metadata with `loaded_ifccad_external_source_content`.
+  Bare or edited drawings still require full validation on import.
 - ifccad only reads and writes the files; the mapping to `Document` lives here,
   so neither library depends on the other.
 - The XREF development mapping pairs with profile 0.12.0 / CBOR 12. It retains
