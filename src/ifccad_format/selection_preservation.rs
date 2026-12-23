@@ -100,6 +100,10 @@ pub(super) fn capture_group(
         }
         Ok(request)
     };
+    // Each root is captured alone at most once: re-checking every root for
+    // every refused dependency multiplied the captures by the refusals and
+    // kept a large drawing's export running for most of an hour (#47).
+    let mut swept = false;
     let selection = loop {
         if roots.is_empty() {
             return Ok(HashMap::new());
@@ -111,38 +115,45 @@ pub(super) fn capture_group(
             // reason as a loss.
             Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
                 let source = e.source.map(|k| k.handle);
-                let refused = match roots.iter().position(|r| Some(r.common().handle) == source) {
-                    Some(i) => vec![i],
-                    // A record the roots depend on (a style, a dictionary): the
-                    // roots whose own capture reaches it stay out.
-                    None => {
+                let own = roots
+                    .iter()
+                    .position(|r| Some(r.common().handle) == source);
+                let refused: Vec<(usize, SelectionError)> = match own {
+                    Some(i) => vec![(i, e)],
+                    // A record the roots depend on (a style, a dictionary):
+                    // every root whose own capture is refused stays out, each
+                    // with the reason its own capture gives.
+                    None if !swept => {
+                        swept = true;
                         let mut refused = Vec::new();
                         for (i, root) in roots.iter().enumerate() {
                             let alone =
                                 DocumentSelection::capture(document, &request_for(&[*root])?);
-                            if alone.is_err_and(|a| a.kind == e.kind && a.source == e.source) {
-                                refused.push(i);
+                            if let Err(alone) = alone {
+                                if alone.kind == SelectionErrorKind::UnsupportedContent {
+                                    refused.push((i, alone));
+                                }
                             }
+                        }
+                        if refused.is_empty() {
+                            return Err(error(e));
                         }
                         refused
                     }
+                    None => return Err(error(e)),
                 };
-                if refused.is_empty() {
-                    return Err(error(e));
-                }
-                let dependency = e
-                    .source
-                    .filter(|key| {
-                        refused
-                            .iter()
-                            .all(|&i| roots[i].common().handle != key.handle)
-                    })
-                    .map(|key| format!(" (dependency {:?} {:X})", key.kind, key.handle.value()))
-                    .unwrap_or_default();
-                for i in refused.into_iter().rev() {
+                for (i, e) in refused.into_iter().rev() {
                     let root = roots.remove(i);
+                    let handle = root.common().handle;
+                    let dependency = e
+                        .source
+                        .filter(|key| key.handle != handle)
+                        .map(|key| {
+                            format!(" (dependency {:?} {:X})", key.kind, key.handle.value())
+                        })
+                        .unwrap_or_default();
                     writer.uncaptured.insert(
-                        root.common().handle,
+                        handle,
                         format!(
                             "{} not preserved{dependency}: {}",
                             root.as_entity().entity_type(),
