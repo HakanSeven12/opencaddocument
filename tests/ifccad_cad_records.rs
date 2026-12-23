@@ -379,6 +379,78 @@ fn content_of_other_ifcx_schemas_survives_editing() {
     assert_eq!(saved.ifcx.nodes[thing], beside);
 }
 
+/// The ids of the example are too low to be handles, so its objects get other
+/// numbers in the document.
+#[cfg(feature = "mline-pilot")]
+#[test]
+fn links_follow_an_object_that_gets_another_number() {
+    let example = include_bytes!("fixtures/hello-cad.ifcx");
+    let mut drawing = load_ifccad_bytes(example, Default::default())
+        .unwrap()
+        .into_document();
+    let reference = serde_json::json!({ "dataType": "Reference" });
+    let schemas = serde_json::json!({
+        "org::link": { "value": reference },
+        "org::text": { "value": { "dataType": "String" } },
+        "org::parts": { "value": { "dataType": "Array", "arrayRestrictions": { "value": {
+            "dataType": "Object",
+            "objectRestrictions": { "values": { "of": reference, "says": { "dataType": "String" } } },
+        } } } },
+    });
+    let view = |object: &str| -> IfcxNode {
+        serde_json::from_value(serde_json::json!({
+            "children": { "shape": object, "wall": "wall" },
+            "inherits": { "type": object },
+            "attributes": {
+                "org::link": object,
+                "org::text": "/cad/d1/e1",
+                "org::parts": [{ "of": object, "says": "/cad/d1/e1" }],
+            },
+        }))
+        .unwrap()
+    };
+    let nodes = &mut drawing.ifcx.nodes;
+    nodes.insert("view".into(), view("/cad/d1/e1"));
+    nodes.insert("/cad/d1/e2".into(), view("/cad/d1/e1"));
+    nodes.insert("wall".into(), IfcxNode::default());
+    drawing.ifcx.schemas = serde_json::from_value(schemas).unwrap();
+    let shape = |drawing: &IfccadDocument, id: u64| {
+        let entity = (drawing.model.entities.iter()).find(|entity| entity.id() == id);
+        entity.unwrap().as_native().unwrap().kind.clone()
+    };
+    let first = shape(&drawing, 1);
+
+    let imported = Ifccad.import_ifccad(&drawing).unwrap();
+    assert!(imported.losses.is_empty(), "{:?}", imported.losses);
+    let saved = Ifccad.export_ifccad(&imported.document).unwrap();
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+    let nodes = &saved.drawing.ifcx.nodes;
+    let target = nodes["view"].children["shape"].clone().unwrap();
+    let id: u64 = target["/cad/d1/e".len()..].parse().unwrap();
+    assert_ne!(id, 1);
+    assert_eq!(shape(&saved.drawing, id), first);
+    assert_eq!(nodes["view"], view(&target));
+    assert_eq!(nodes["wall"], IfcxNode::default());
+    assert_eq!(
+        nodes
+            .values()
+            .filter(|node| **node == view(&target))
+            .count(),
+        2
+    );
+
+    let (imported, mut context) = Ifccad.import_ifccad_preserving(&drawing).unwrap();
+    let saved = (Ifccad.export_ifccad_preserving(&imported.document, &mut context)).unwrap();
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+    for path in ["view", "wall", "/cad/d1/e2"] {
+        assert_eq!(saved.drawing.ifcx.nodes[path], drawing.ifcx.nodes[path]);
+    }
+
+    drawing.ifcx.schemas.remove("org::link");
+    let unclear = Ifccad.import_ifccad(&drawing).unwrap().losses;
+    assert_eq!(unclear.len(), 1, "{unclear:?}");
+}
+
 #[test]
 fn objects_carry_the_thing_they_draw_and_the_file_says_it_once() {
     let thing = "8f14e45f-ceea-467f-a8e9-0c5b2a1d3e4f";

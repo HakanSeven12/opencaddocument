@@ -20,7 +20,7 @@ use acadrust::objects::{Dictionary, ObjectType, XRecord, XRecordEntry, XRecordVa
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
 use ifccad::IfcxNode;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// The application, and the XRECORD in an object's extension dictionary that
 /// holds what is too long for application data.
@@ -75,6 +75,64 @@ impl Carried {
             attributes: self.attributes,
         };
         Some((own, subject))
+    }
+}
+
+/// Lead the links of `node` to where `moved` says their target is now. A
+/// schema tells a link from a text that looks like one, so the names of
+/// attributes without a schema that hold such a path are returned.
+pub(super) fn follow(
+    node: &mut IfcxNode,
+    schemas: &Map<String, Value>,
+    moved: &impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let links = node.children.values_mut().chain(node.inherits.values_mut());
+    for link in links.flatten() {
+        if let Some(path) = moved(link) {
+            *link = path;
+        }
+    }
+    let mut unclear = Vec::new();
+    for (name, value) in &mut node.attributes {
+        match schemas.get(name) {
+            _ if name == SUBJECT => follow_value(&json!({ "dataType": "Reference" }), value, moved),
+            Some(schema) => follow_value(&schema["value"], value, moved),
+            None if mentions(value, moved) => unclear.push(name.clone()),
+            None => {}
+        }
+    }
+    unclear
+}
+
+fn follow_value(schema: &Value, value: &mut Value, moved: &impl Fn(&str) -> Option<String>) {
+    match (schema["dataType"].as_str(), value) {
+        (Some("Reference"), Value::String(link)) => {
+            if let Some(path) = moved(link) {
+                *link = path;
+            }
+        }
+        (Some("Array"), Value::Array(items)) => {
+            let schema = &schema["arrayRestrictions"]["value"];
+            for item in items {
+                follow_value(schema, item, moved);
+            }
+        }
+        (Some("Object"), Value::Object(fields)) => {
+            let schemas = &schema["objectRestrictions"]["values"];
+            for (name, field) in fields {
+                follow_value(&schemas[name], field, moved);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mentions(value: &Value, moved: &impl Fn(&str) -> Option<String>) -> bool {
+    match value {
+        Value::String(text) => moved(text).is_some(),
+        Value::Array(items) => items.iter().any(|item| mentions(item, moved)),
+        Value::Object(fields) => fields.values().any(|field| mentions(field, moved)),
+        _ => false,
     }
 }
 

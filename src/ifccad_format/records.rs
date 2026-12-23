@@ -17,7 +17,8 @@ use acadrust::objects::{
 use acadrust::tables::AppId;
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
 use ifccad::IfcxNode;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeSet, HashSet};
 
 mod dwg;
@@ -208,6 +209,17 @@ tables! {
     "ucsTable" => ucss, ucs_control_handle;
     "viewTable" => views, view_control_handle;
     "viewportEntityTable" => vx_table, vpent_hdr_control_handle;
+}
+
+/// The path of a CAD object as what comes before its number, and the number.
+fn numbered(path: &str) -> Option<(&str, u64)> {
+    let kind = path.trim_end_matches(|digit: char| digit.is_ascii_digit());
+    let number = path[kind.len()..].parse().ok()?;
+    kind.starts_with("/cad/d").then_some((kind, number))
+}
+
+fn unclear_link(attribute: &str) -> String {
+    format!("what {attribute} says of an object that got another number")
 }
 
 fn record_id(drawing_id: u64, path: &str) -> Option<u64> {
@@ -580,9 +592,24 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             owned.entry(owner).or_default().push(*handle);
         }
     }
+    let sheets: Vec<(Handle, Handle)> = (document.objects.iter())
+        .filter_map(|(handle, object)| match object {
+            ObjectType::Layout(layout) => {
+                Some((*handle, layout::overall_viewport(document, layout)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let drawing_id = writer.drawing.drawing_id;
+    let sheet_paths = (sheets.iter()).map(|(_, sheet)| (*sheet, record_path(drawing_id, *sheet)));
+    let paths: BTreeMap<Handle, String> = converted_paths(writer, &prefix)
+        .into_iter()
+        .chain(sheet_paths)
+        .collect();
+    let (file, beside, malformed) = ifcx_content::read(document);
     let mut export = Export {
         document,
-        drawing_id: writer.drawing.drawing_id,
+        drawing_id,
         nodes: BTreeMap::new(),
         dictionaries: HashSet::new(),
         extensions: document.owned_dictionaries().into_iter().collect(),
@@ -600,6 +627,8 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             .chain(dimension::held_associations(document, &writer.entity_ids))
             .collect(),
         whole: false,
+        schemas: &file.schemas,
+        paths: &paths,
     };
     let attributes: HashMap<Handle, &EntityCommon> = document
         .entities()
@@ -610,17 +639,6 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         .flatten()
         .map(|attribute| (attribute.common.handle, &attribute.common))
         .collect();
-    let paths = converted_paths(writer, &prefix);
-    let sheets: Vec<(Handle, Handle)> = (document.objects.iter())
-        .filter_map(|(handle, object)| match object {
-            ObjectType::Layout(layout) => {
-                Some((*handle, layout::overall_viewport(document, layout)?))
-            }
-            _ => None,
-        })
-        .collect();
-    let sheet_paths = (sheets.iter()).map(|(_, sheet)| (*sheet, export.path(*sheet)));
-    let paths: BTreeMap<Handle, String> = paths.into_iter().chain(sheet_paths).collect();
     for (handle, path) in &paths {
         let entity = document.get_entity(*handle);
         let common = entity
@@ -796,12 +814,18 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     for (handle, reason) in drawn {
         note_record(writer, handle, reason);
     }
+    let beside: Vec<_> = (beside.into_iter())
+        .map(|(path, mut node)| {
+            export.follow(&mut node);
+            (path, node)
+        })
+        .collect();
+    let nodes = export.nodes;
     for (name, count) in export.lost {
         for _ in 0..count {
             writer.losses.note(name.clone());
         }
     }
-    let (file, beside, malformed) = ifcx_content::read(document);
     for _ in 0..malformed {
         writer.losses.note(MALFORMED);
     }
@@ -810,7 +834,7 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     content.imports = file.imports;
     content.schemas = file.schemas;
     let mut used = BTreeSet::new();
-    for (path, node) in beside.into_iter().chain(export.nodes) {
+    for (path, node) in beside.into_iter().chain(nodes) {
         used.extend(node.attributes.keys().filter(|name| is_own(name)).cloned());
         let target = content.nodes.entry(path).or_default();
         target.children.extend(node.children);
@@ -1226,6 +1250,9 @@ struct Export<'a> {
     /// Whether what follows belongs to records kept as CAD has them. Nothing
     /// under those becomes IFCCAD.
     whole: bool,
+    schemas: &'a Map<String, Value>,
+    /// The path of every object that is IFCCAD.
+    paths: &'a BTreeMap<Handle, String>,
 }
 
 impl Export<'_> {
@@ -1271,10 +1298,15 @@ impl Export<'_> {
     }
 
     fn content(&mut self, path: &str, content: Option<ifcx_content::Carried>) {
-        let Some((own, subject)) = content.and_then(ifcx_content::Carried::into_nodes) else {
+        let Some((mut own, mut subject)) = content.and_then(ifcx_content::Carried::into_nodes)
+        else {
             self.lose(MALFORMED);
             return;
         };
+        self.follow(&mut own);
+        if let Some((_, subject)) = &mut subject {
+            self.follow(subject);
+        }
         let node = self.nodes.entry(path.to_owned()).or_default();
         node.children.extend(own.children);
         node.inherits.extend(own.inherits);
@@ -1288,6 +1320,20 @@ impl Export<'_> {
             }
             Entry::Occupied(known) if *known.get() == subject => {}
             Entry::Occupied(_) => self.lose(DISAGREEING),
+        }
+    }
+
+    /// In the document a link names an object by its handle, in the file by
+    /// the id it is saved under.
+    fn follow(&mut self, node: &mut IfcxNode) {
+        let paths = self.paths;
+        let unclear = ifcx_content::follow(node, self.schemas, &|link| {
+            let (_, handle) = numbered(link)?;
+            let path = paths.get(&Handle::new(handle))?;
+            (path != link && numbered(path)?.0 == numbered(link)?.0).then(|| path.clone())
+        });
+        for name in unclear {
+            self.lose(unclear_link(&name));
         }
     }
 
@@ -1809,6 +1855,33 @@ fn residue(node: &IfcxNode) -> Option<dxf::Residue<'_>> {
     })
 }
 
+/// The nodes of `drawing`, with links to the paths its objects have from now
+/// on.
+fn followed<'a>(
+    drawing: &'a IfccadDocument,
+    document: &Document,
+    placed: &Placed,
+    losses: &mut Losses,
+) -> Cow<'a, BTreeMap<String, IfcxNode>> {
+    let mut nodes = Cow::Borrowed(&drawing.ifcx.nodes);
+    if nodes.is_empty() || !placed.names.identities.renumbers() {
+        return nodes;
+    }
+    let prefix = format!("/cad/d{}", drawing.drawing_id);
+    let moved = |link: &str| {
+        let (kind, _) = numbered(link)?;
+        let handle = placed.handle(document, &prefix, link)?;
+        let path = format!("{kind}{}", handle.value());
+        (path != link).then_some(path)
+    };
+    for node in nodes.to_mut().values_mut() {
+        for name in ifcx_content::follow(node, &drawing.ifcx.schemas, &moved) {
+            losses.note(unclear_link(&name));
+        }
+    }
+    nodes
+}
+
 /// Put back what the document held beyond the drawing.
 pub(super) fn import(
     drawing: &IfccadDocument,
@@ -1817,7 +1890,8 @@ pub(super) fn import(
     losses: &mut Losses,
 ) -> Result<(), Error> {
     let prefix = format!("/cad/d{}", drawing.drawing_id);
-    let nodes = &drawing.ifcx.nodes;
+    let nodes = followed(drawing, document, placed, losses);
+    let nodes: &BTreeMap<_, _> = &nodes;
     let mut import = Import {
         nodes,
         drawing_id: drawing.drawing_id,
@@ -1938,7 +2012,10 @@ pub(super) fn import(
     let beside: Vec<_> = nodes
         .keys()
         .filter(|path| !import.placed_nodes.contains(path.as_str()))
-        .filter_map(|path| Some((path.as_str(), import.content(path)?)))
+        .filter_map(|path| {
+            let authored_empty = nodes[path].is_empty().then(IfcxNode::default);
+            Some((path.as_str(), import.content(path).or(authored_empty)?))
+        })
         .collect();
     ifcx_content::write(document, &file, &beside);
     dxf::finish(document, std::mem::take(&mut import.spelled));

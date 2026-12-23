@@ -109,6 +109,11 @@ impl Identities {
         plan
     }
 
+    /// Whether an object of the drawing gets another number in the document.
+    pub(super) fn renumbers(&self) -> bool {
+        !self.displaced.is_empty()
+    }
+
     /// The handle of the record `name` stands for, new when the drawing does
     /// not say.
     pub(super) fn own(&self, document: &mut Document, name: &str) -> Handle {
