@@ -316,3 +316,67 @@ fn a_null_auxiliary_object_value_exports_as_empty() {
     );
     assert_eq!(fields(&again), stored);
 }
+
+/// Any drawing variable is kept: the variable's name stays in the code (#45).
+#[test]
+fn a_ctab_drawing_variable_field_round_trips() {
+    let (mut d, h, _) = field_drawing(false);
+    d.set_text_field(
+        h,
+        "%<\\_FldIdx 0>%",
+        vec![NewField::new("\\AcVar ctab \\f \"%tc1\"", "Model")],
+    )
+    .unwrap();
+    let native = Ifccad.export_ifccad(&d).unwrap();
+    let returned = Ifccad.import_ifccad(&native.drawing).unwrap();
+    let again = Ifccad.export_ifccad(&returned.document).unwrap();
+    let fields = |n: &opencaddocument::IfccadExportOutcome| {
+        n.drawing
+            .model
+            .entities
+            .iter()
+            .filter_map(|e| e.as_native())
+            .find_map(|e| match &e.kind {
+                IfccadEntityKind::AttributeDefinition(a) => a.fields.clone(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stored = fields(&native);
+    assert!(stored.records[1]
+        .code
+        .iter()
+        .any(|p| matches!(p, Part::Literal(s) if s.contains("ctab"))));
+    assert_eq!(fields(&again), stored);
+}
+
+/// A lookup field whose object slot holds a null entry is left out with a
+/// loss naming it; the rest of the drawing still exports (#48).
+#[test]
+fn a_field_bound_to_a_null_object_is_a_named_loss() {
+    let (mut d, host, _) = field_drawing(true);
+    let mut field = NewField::new(
+        "\\AcObjProp Object(%<\\_ObjIdx 0>%).Parameter(12).lookupString",
+        "Door A",
+    );
+    field.objects = vec![Handle::NULL];
+    d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field])
+        .unwrap();
+    let native = Ifccad.export_ifccad(&d).unwrap();
+    assert!(
+        native
+            .losses
+            .iter()
+            .any(|l| l.message.contains("AcObjProp (Parameter(12).lookupString)")
+                || l.message.contains("bound to a null object")),
+        "{:?}",
+        native.losses
+    );
+    assert!(native
+        .drawing
+        .model
+        .entities
+        .iter()
+        .filter_map(|e| e.as_native())
+        .all(|e| !matches!(&e.kind, IfccadEntityKind::AttributeDefinition(a) if a.fields.is_some())));
+}

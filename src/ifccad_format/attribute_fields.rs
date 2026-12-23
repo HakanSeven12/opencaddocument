@@ -242,6 +242,25 @@ pub(super) fn capture(
             pending.push(*c);
         }
     }
+    // A field bound to a null object (an object slot whose entry names no
+    // entity) reads nothing IFCCAD can point at. The field is left out with
+    // a loss naming it; the attribute keeps the text it displays (#48).
+    for h in &ordered {
+        let ObjectType::Field(f) = &w.document.objects[h] else {
+            unreachable!()
+        };
+        if f.referenced_objects.iter().any(|o| o.is_null()) {
+            w.losses.located_loss(
+                host,
+                format!(
+                    "attribute field {} ({}) is bound to a null object; the field is not kept, the attribute keeps its displayed text",
+                    f.evaluator_id,
+                    field_property(&f.code)
+                ),
+            );
+            return Ok(None);
+        }
+    }
     let mut records = vec![];
     for h in ordered {
         let ObjectType::Field(f) = &w.document.objects[&h] else {
@@ -249,14 +268,16 @@ pub(super) fn capture(
         };
         let evaluator = match f.evaluator_id.as_str() {
             "_text" => Evaluator::TextTemplate,
-            "AcVar" | "AcVar.16.2" if f.code.contains("Filename") => Evaluator::DrawingVariable,
+            // The variable's name (`Filename`, `ctab`, ...) stays in the
+            // stored code, so every drawing variable round-trips alike.
+            "AcVar" | "AcVar.16.2" => Evaluator::DrawingVariable,
             // The code is stored verbatim with its object reference bound,
             // so any property of the object (`Length`, `Area`, a dynamic
             // block parameter's `lookupString`, ...) round-trips alike.
             "AcObjProp" | "AcObjProp.16.2" => Evaluator::ObjectProperty,
             _ => {
                 return Err(invalid(&format!(
-                    "attribute field evaluator {} ({}) is outside selected Filename/object property storage",
+                    "attribute field evaluator {} ({}) is outside selected drawing variable/object property storage",
                     f.evaluator_id,
                     field_property(&f.code)
                 )))

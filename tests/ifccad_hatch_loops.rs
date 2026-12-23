@@ -75,3 +75,50 @@ fn a_real_gap_still_names_the_edge() {
         "{losses:?}"
     );
 }
+
+/// An open loop next to a closed one is left out alone with a loss; the
+/// hatch keeps the closed loop's area (#46).
+#[test]
+fn an_open_loop_beside_a_closed_one_is_left_out_alone() {
+    let mut hatch = Hatch::new();
+    hatch.is_solid = true;
+    for edges in [
+        &[
+            ((0.0, 0.0), (10.0, 0.0)),
+            ((10.0, 0.0), (10.0, 10.0)),
+            ((10.0, 10.0), (0.0, 10.0)),
+            ((0.0, 10.0), (0.0, 0.0)),
+        ][..],
+        &[((20.0, 0.0), (40.0, 0.0))][..],
+    ] {
+        let mut path = BoundaryPath::new();
+        for &((sx, sy), (ex, ey)) in edges {
+            path.edges.push(BoundaryEdge::Line(LineEdge {
+                start: Vector2::new(sx, sy),
+                end: Vector2::new(ex, ey),
+            }));
+        }
+        hatch.paths.push(path);
+    }
+    let mut document = Document::new();
+    document
+        .add_entity(EntityType::Hatch(Box::new(hatch)))
+        .unwrap();
+    let out = Ifccad.export_ifccad(&document).unwrap();
+    let loops = out
+        .drawing
+        .model
+        .entities
+        .iter()
+        .filter_map(|e| e.as_native())
+        .find_map(|e| match &e.kind {
+            opencaddocument::ifccad::IfccadEntityKind::Hatch(h) => Some(h.loops.len()),
+            _ => None,
+        });
+    assert_eq!(loops, Some(1));
+    let losses = hatch_losses(&document);
+    assert!(
+        losses.iter().any(|m| m.contains("an open boundary loop left out")),
+        "{losses:?}"
+    );
+}

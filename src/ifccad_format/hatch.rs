@@ -17,7 +17,8 @@ use ifccad::geometry_kernel::hatch::{
     validate_hatch_boundaries, validate_hatch_boundary_construction,
     validate_hatch_classic_settings, validate_hatch_fill, validate_hatch_gradient, HatchAreaRule,
     HatchBoundary2, HatchBoundaryConstruction, HatchClassicFill, HatchClassicSettings,
-    HatchCreationType, HatchDash, HatchEdge2, HatchFill, HatchGradient, HatchGradientColorMode,
+    HatchCreationType, HatchDash, HatchEdge2, HatchFailureReason, HatchFill, HatchGradient,
+    HatchGradientColorMode,
     HatchGradientType, HatchLineFamily, HatchLinePattern, HatchLoopProvenance,
     HatchPatternDefinitionLine, DEFAULT_HATCH_JOIN_TOLERANCE,
 };
@@ -68,15 +69,36 @@ fn hatch_kind(hatch: &Hatch, losses: &mut Losses) -> Result<IfccadEntityKind, St
     }
 
     // Floating noise grows with the coordinates: far from the origin a
-    // loop's stored ends can miss each other by more than the default.
+    // loop's stored ends can miss each other by more than the default. An
+    // arc's ends rebuilt from its stored angles miss by a few 1e-11 of the
+    // coordinates (#46), so the floor follows the largest coordinate.
     let largest = loops
         .iter()
         .map(|l| magnitude(&l.boundary))
         .fold(0.0, f64::max);
-    let join_tolerance = DEFAULT_HATCH_JOIN_TOLERANCE.max(largest * 1e-12);
+    let join_tolerance = DEFAULT_HATCH_JOIN_TOLERANCE.max(largest * 1e-10);
     for hatch_loop in &mut loops {
         if let HatchBoundary2::Edges(edges) = &mut hatch_loop.boundary {
             chain(edges, join_tolerance);
+        }
+    }
+    // A loop that stays open (the drawing marks such a path not closed)
+    // bounds no area. Next to closed loops it is left out alone, so the
+    // hatch keeps its other areas; a hatch of open loops only is refused.
+    let open = |l: &IfccadHatchLoop| {
+        matches!(
+            validate_hatch_boundaries(std::iter::once(&l.boundary), join_tolerance),
+            Err(e) if matches!(e.reason, HatchFailureReason::GapExceeded { .. })
+        )
+    };
+    if loops.iter().any(|l| !open(l)) {
+        let before = loops.len();
+        loops.retain(|l| !open(l));
+        for _ in loops.len()..before {
+            losses.note(format!(
+                "HATCH {}: an open boundary loop left out",
+                hatch.pattern.name
+            ));
         }
     }
 
