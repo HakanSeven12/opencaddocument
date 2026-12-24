@@ -255,7 +255,7 @@ fn mtext_xyz_direction_and_manual_columns_survive_physical_cad() {
     }));
     recompute_ifccad_document_bounds(&mut d).unwrap();
     let mut imported = Ifccad.import_ifccad(&d).unwrap();
-    // These values are a derived layout cache, distinct from the retained rectangle.
+    // How large the text was last drawn, distinct from the retained rectangle.
     for object in imported.document.objects.values_mut() {
         if let opencaddocument::objects::ObjectType::ObjectContextData(c) = object {
             if let opencaddocument::objects::ObjectContextKind::MText(p) = &mut c.kind {
@@ -271,13 +271,19 @@ fn mtext_xyz_direction_and_manual_columns_survive_physical_cad() {
             physical(&imported.document, kind)
         };
         let exported = Ifccad.export_ifccad(&document).unwrap();
-        assert!(
-            exported.remarks.iter().any(|loss| loss
-                .message
-                .contains("MText annotation layout extents cache")),
-            "{kind}: {:?}",
-            exported.remarks
-        );
+        let again = Ifccad.import_ifccad(&exported.drawing).unwrap().document;
+        let sizes: Vec<_> = (again.objects.values())
+            .filter_map(|object| match object {
+                opencaddocument::objects::ObjectType::ObjectContextData(c) => match &c.kind {
+                    opencaddocument::objects::ObjectContextKind::MText(p) => {
+                        Some([p.extents_width, p.extents_height])
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, [[123., 456.]], "{kind}");
         let t = exported
             .drawing
             .model

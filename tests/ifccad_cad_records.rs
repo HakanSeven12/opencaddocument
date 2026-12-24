@@ -13,7 +13,7 @@ use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
     AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary, ClipMode, Dimension,
     DimensionAligned, EntityType, Face3D, Hatch, Insert, Leader, Line, MText, Mesh, MeshEdge,
-    MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
+    MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
@@ -21,7 +21,7 @@ use opencaddocument::objects::{
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
 use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn save(document: &Document) -> IfccadDocument {
     let saved = Ifccad.export_ifccad(document).unwrap();
@@ -1077,4 +1077,67 @@ fn an_object_that_refers_to_one_ifccad_has_no_kind_for_does_not_stop_the_save() 
         panic!("the leader")
     };
     assert_eq!(found.annotation_handle, face);
+}
+
+fn natives(drawing: &mut IfccadDocument) -> impl Iterator<Item = &mut IfccadEntityKind> {
+    (drawing.model.entities.iter_mut()).filter_map(|entity| match entity {
+        IfccadEntity::Native(entity) => Some(&mut entity.kind),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_text_keeps_the_values_that_follow_from_it_until_it_is_edited() {
+    let mut document = Document::new();
+    let begin = Vector3::new(3.25, 4.5, 0.0);
+    let mut text = Text::with_value("Centred", begin).with_height(2.5);
+    text.horizontal_alignment = TextHorizontalAlignment::Center;
+    text.alignment_point = Some(Vector3::new(10.0, 4.5, 0.0));
+    let text = document.add_entity(EntityType::Text(text)).unwrap();
+    let mut paragraph = MText::with_value("Paragraph", Vector3::ZERO);
+    (paragraph.extents_width, paragraph.extents_height) = (21.5, 3.125);
+    let paragraph = (document.add_entity(EntityType::MText(Box::new(paragraph)))).unwrap();
+    let mut dimension = DimensionAligned::new(Vector3::ZERO, Vector3::new(10.0, 0.0, 0.0));
+    let middle = Vector3::new(5.0, 1.5, 0.0);
+    dimension.base.text_middle_point = middle;
+    dimension.base.text = "<>".into();
+    let dimension = EntityType::Dimension(Box::new(Dimension::Aligned(dimension)));
+    let dimension = document.add_entity(dimension).unwrap();
+    let values = |document: &Document| {
+        let EntityType::Text(text) = document.get_entity(text).unwrap() else {
+            panic!("a text");
+        };
+        let EntityType::MText(paragraph) = document.get_entity(paragraph).unwrap() else {
+            panic!("a paragraph");
+        };
+        let EntityType::Dimension(dimension) = document.get_entity(dimension).unwrap() else {
+            panic!("a dimension");
+        };
+        let size = [paragraph.extents_width, paragraph.extents_height];
+        let middle = dimension.base().text_middle_point;
+        let label = dimension.base().text.clone();
+        (text.insertion_point, size, middle, label)
+    };
+
+    let saved = Ifccad.export_ifccad(&document).unwrap();
+    assert!(saved.cad_records.is_empty(), "{:?}", saved.cad_records);
+    assert!(saved.remarks.is_empty(), "{:?}", saved.remarks);
+    let mut drawing = save(&open(&save(&document)));
+    assert_eq!(
+        values(&open(&drawing)),
+        (begin, [21.5, 3.125], middle, "<>".into())
+    );
+
+    for kind in natives(&mut drawing) {
+        match kind {
+            IfccadEntityKind::Text(text) => text.placement.origin[0] += 100.0,
+            IfccadEntityKind::MText(text) => text.height *= 2.0,
+            IfccadEntityKind::Dimension(value) => value.placement.origin[0] += 100.0,
+            _ => {}
+        }
+    }
+    let edited = values(&open(&drawing));
+    assert_eq!(edited.0, Vector3::new(110.0, 4.5, 0.0));
+    assert_eq!(edited.1, [0.0; 2]);
+    assert_ne!((edited.2, edited.3), (middle, "<>".into()));
 }

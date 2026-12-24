@@ -419,6 +419,10 @@ pub(super) struct Residue<'a> {
 }
 
 impl<'a> Residue<'a> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.instead_of.is_empty()
+    }
+
     fn between(cad: Pairs<'a>, given: Pairs<'a>) -> Option<Self> {
         let (a, b) = (keyed(&cad), keyed(&given));
         let differing: BTreeSet<Key> = (a.keys().chain(b.keys()))
@@ -760,7 +764,10 @@ fn take_place(mut new: EntityType, own: &mut EntityType, added: &[Handle]) {
     *new.common_mut() = own.common().clone();
     match (&mut new, &*own) {
         (EntityType::Dimension(new), EntityType::Dimension(own)) => {
-            new.base_mut().block_name.clone_from(&own.base().block_name);
+            let (new, own) = (new.base_mut(), own.base());
+            new.block_name.clone_from(&own.block_name);
+            // DXF has no group for it.
+            new.dwg_flags_byte = own.dwg_flags_byte;
         }
         (EntityType::Table(new), EntityType::Table(own)) => {
             new.block_name.clone_from(&own.block_name);

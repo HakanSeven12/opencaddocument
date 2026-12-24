@@ -763,6 +763,7 @@ impl Ifccad {
         writer.losses.merge(block_losses);
         records::export(&mut writer)?;
         writer.drawing.sort_by_id();
+        records::export_stored(&mut writer);
         records::export_partial(&mut writer);
         ifccad::validate_ifccad_document(&writer.drawing)?;
         #[cfg(feature = "mline-pilot")]
@@ -1869,12 +1870,6 @@ impl Losses {
     }
     fn retained_note(&mut self, note: Loss) {
         self.retained.push(note);
-    }
-    fn remark(&mut self, message: impl Into<String>) {
-        self.retained_note(Loss {
-            handle: None,
-            message: message.into(),
-        });
     }
     /// What is lost so far, which someone else then answers for.
     fn take_messages(&mut self) -> Vec<String> {

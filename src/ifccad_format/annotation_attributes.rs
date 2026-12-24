@@ -122,8 +122,7 @@ pub(super) fn export(
     text: &IfccadText,
     mtext: Option<&IfccadAttributeMText>,
 ) -> Result<Option<Box<IfccadAnnotation<A>>>, Error> {
-    let mut omitted_extents = false;
-    let out = annotation::export(w, entity, |p| match p {
+    annotation::export(w, entity, |p| match p {
         ObjectContextKind::Text {
             horizontal_mode,
             rotation,
@@ -146,7 +145,6 @@ pub(super) fn export(
                             "embedded attribute context has unsupported object relationships",
                         ));
                     }
-                    omitted_extents |= e.mtext.extents_width != 0. || e.mtext.extents_height != 0.;
                     Ok(IfccadAttributeEmbeddedContext {
                         scale_id: *w.annotation_scales.get(&e.scale).ok_or_else(|| {
                             annotation::invalid("unresolved embedded attribute scale")
@@ -171,11 +169,7 @@ pub(super) fn export(
         _ => Err(annotation::invalid(
             "annotation context does not match attribute content",
         )),
-    })?;
-    if omitted_extents {
-        w.losses.remark("attribute MText context layout-extents cache omitted; saved rectangle/columns retained");
-    }
-    Ok(out)
+    })
 }
 pub(super) fn import(
     doc: &mut Document,

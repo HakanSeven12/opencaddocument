@@ -1343,12 +1343,6 @@ fn cad_part(
                 common.handle
             ));
         }
-        if a.extents_width != b.extents_width || a.extents_height != b.extents_height {
-            w.losses.remark(format!(
-                "picture member {} cached MText extents omitted",
-                common.handle
-            ));
-        }
     }
     Ok(Part {
         kind: G::try_from(kind).map_err(|e| Problem::Invalid(Box::new(e)))?,

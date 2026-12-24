@@ -526,12 +526,10 @@ pub(super) fn export_entity(
             })?;
         }
         IfccadEntityKind::MText(t) => {
-            let mut omitted_extents = false;
             t.annotation = export(writer, entity, |p| {
                 let ObjectContextKind::MText(p) = p else {
                     return Err(invalid("annotation context does not match MText owner"));
                 };
-                omitted_extents |= p.extents_width != 0. || p.extents_height != 0.;
                 let columns = match (p.column_type, p.columns.as_ref()) {
                     (0, None) => None,
                     (kind @ 1..=2, Some(c)) => Some(IfccadMTextAnnotationColumns {
@@ -559,9 +557,6 @@ pub(super) fn export_entity(
                     columns,
                 })
             })?;
-            if omitted_extents {
-                writer.losses.remark("MText annotation layout extents cache omitted; saved rectangle and column semantics retained");
-            }
         }
         _ => (),
     }

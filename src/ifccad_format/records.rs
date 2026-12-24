@@ -25,8 +25,10 @@ mod dwg;
 mod dxf;
 mod properties;
 mod settings;
+mod stored;
 
 pub(super) use dwg::references;
+pub(super) use stored::export as export_stored;
 
 const NAMESPACE: &str = "dwg::";
 /// The record's DXF name, such as `XRECORD` or `GROUP`.
@@ -51,8 +53,8 @@ const POSITION: &str = "dwg::position";
 /// The id of the block a dimension or table is drawn by, where IFCCAD cannot
 /// draw it, after the annotation scale it is for or `none`.
 const PICTURE_BLOCKS: &str = "dwg::pictureBlocks";
-/// The drawing commands a leader or tolerance is shown by, where IFCCAD
-/// cannot draw it.
+/// The drawing commands an entity is shown by, where IFCCAD has no place for
+/// them.
 const PICTURE: &str = "dwg::picture";
 /// On a hatch: the number of a loop and the handle of an object it was drawn
 /// from, in turn, for the objects IFCCAD has no kind for.
@@ -74,6 +76,9 @@ const FILES: &str = "dwg::fileDependencies";
 /// On a node of IFCCAD itself: how its record reads by IFCCAD alone, for the
 /// groups that `dwg::values` gives as the CAD record has them.
 const INSTEAD_OF: &str = "dwg::insteadOf";
+/// On an entity: values its CAD record keeps that follow from the rest of it,
+/// four texts each (see [`stored`]).
+const STORED: &str = "dwg::stored";
 
 const EXTENSION: &str = "extensionDictionary";
 /// The block record of a layout, for the data attached to it.
@@ -1045,22 +1050,139 @@ pub(super) fn export_partial(writer: &mut Writer) {
 }
 
 fn partial_residues(
-    writer: &Writer,
+    writer: &mut Writer,
     partial: &BTreeMap<Handle, Vec<String>>,
 ) -> Result<HashMap<Handle, (Lines, Lines)>, Error> {
-    let mut opened = Ifccad.import_ifccad(&writer.drawing)?;
-    let handles = (partial.keys())
-        .filter_map(|handle| {
-            let id = writer.entity_ids.get(handle)?;
-            Some((*handle, *opened.entity_handles.get(id)?))
-        })
+    let ids: HashMap<Handle, u64> = (partial.keys())
+        .filter_map(|handle| Some((*handle, *writer.entity_ids.get(handle)?)))
+        .collect();
+    let kept: HashSet<u64> = ids.values().copied().collect();
+    let mut opened = None;
+    if !needs_whole_drawing(&writer.drawing, &kept) {
+        let rest = Rest::set_aside(&mut writer.drawing, kept);
+        opened = Ifccad.import_ifccad(&writer.drawing).ok();
+        rest.put_back(&mut writer.drawing);
+    }
+    let mut opened = match opened {
+        Some(opened) => opened,
+        None => Ifccad.import_ifccad(&writer.drawing)?,
+    };
+    let handles = (ids.into_iter())
+        .filter_map(|(handle, id)| Some((handle, *opened.entity_handles.get(&id)?)))
         .collect();
     dxf::entity_residues(writer.document, &mut opened.document, &handles)
 }
 
+/// Whether opening one of these entities takes more than those it names: a
+/// viewport is numbered among the others, a picture finds its definition by
+/// the name of the file, and a polyline of an old kind is in the preservation.
+fn needs_whole_drawing(drawing: &IfccadDocument, ids: &HashSet<u64>) -> bool {
+    let is_preserved = drawing.preservation.is_some();
+    let papers = drawing.paper_layouts.iter().flat_map(|p| &p.entities);
+    let blocks = drawing.blocks.iter().flat_map(|block| &block.entities);
+    let mut entities = drawing.model.entities.iter().chain(papers).chain(blocks);
+    entities.any(|entity| {
+        ids.contains(&entity.id())
+            && match entity.as_native().map(|entity| &entity.kind) {
+                Some(IfccadEntityKind::Viewport(_) | IfccadEntityKind::Image(_)) => true,
+                Some(
+                    IfccadEntityKind::PlanarPolyline { .. }
+                    | IfccadEntityKind::SpatialPolyline { .. },
+                ) => is_preserved,
+                _ => false,
+            }
+    })
+}
+
+fn entity_lists(drawing: &mut IfccadDocument) -> impl Iterator<Item = &mut Vec<IfccadEntity>> {
+    let papers = (drawing.paper_layouts.iter_mut()).map(|paper| &mut paper.entities);
+    let blocks = drawing.blocks.iter_mut().map(|block| &mut block.entities);
+    std::iter::once(&mut drawing.model.entities)
+        .chain(papers)
+        .chain(blocks)
+}
+
+/// What a drawing holds, while only some of its entities are in it.
+struct Rest {
+    entities: Vec<Vec<IfccadEntity>>,
+    nodes: BTreeMap<String, IfcxNode>,
+    preservation: Option<ifccad::IfccadPreservation>,
+}
+
+impl Rest {
+    /// Leave only the entities `kept`, and those they name, in the drawing.
+    fn set_aside(drawing: &mut IfccadDocument, mut kept: HashSet<u64>) -> Self {
+        let entities: Vec<_> = entity_lists(drawing).map(std::mem::take).collect();
+        let native: HashMap<u64, &IfccadEntityKind> = (entities.iter().flatten())
+            .filter_map(|entity| Some((entity.id(), &entity.as_native()?.kind)))
+            .collect();
+        let mut open: Vec<u64> = kept.iter().copied().collect();
+        while let Some(id) = open.pop() {
+            let named = native.get(&id).map(|kind| named_entities(kind));
+            open.extend(named.into_iter().flatten().filter(|id| kept.insert(*id)));
+        }
+        for (list, all) in entity_lists(drawing).zip(&entities) {
+            let all = all.iter().filter(|entity| entity.as_native().is_some());
+            let all = all.filter(|entity| kept.contains(&entity.id()));
+            list.extend(all.cloned());
+        }
+        let nodes = std::mem::take(&mut drawing.ifcx.nodes);
+        let root = format!("/cad/d{}", drawing.drawing_id);
+        let attributes = kept.iter().flat_map(|id| match native.get(id) {
+            Some(IfccadEntityKind::BlockInstance { attributes, .. }) => attributes.as_slice(),
+            _ => &[],
+        });
+        let ids = kept.iter().copied().chain(attributes.map(|own| own.id));
+        let paths = ids.map(|id| format!("{root}/e{id}"));
+        for path in paths.chain([root.clone()]) {
+            if let Some(node) = nodes.get(&path) {
+                let attributes = node.attributes.clone();
+                let node = IfcxNode {
+                    attributes,
+                    ..Default::default()
+                };
+                drawing.ifcx.nodes.insert(path, node);
+            }
+        }
+        Self {
+            entities,
+            nodes,
+            preservation: drawing.preservation.take(),
+        }
+    }
+
+    fn put_back(self, drawing: &mut IfccadDocument) {
+        for (list, all) in entity_lists(drawing).zip(self.entities) {
+            *list = all;
+        }
+        drawing.ifcx.nodes = self.nodes;
+        drawing.preservation = self.preservation;
+    }
+}
+
+/// The other entities an entity needs to be opened.
+fn named_entities(kind: &IfccadEntityKind) -> Vec<u64> {
+    match kind {
+        IfccadEntityKind::Hatch(hatch) => (hatch.loops.iter())
+            .flat_map(|hatch_loop| hatch_loop.source_entity_ids.iter().copied())
+            .collect(),
+        IfccadEntityKind::Dimension(dimension) => {
+            let sources = dimension.associations.iter().map(|a| a.source_entity_id);
+            let anchors = dimension.ifc_xref_anchors.iter();
+            let anchors = anchors.map(|anchor| anchor.placement_entity_id);
+            sources.chain(anchors).collect()
+        }
+        IfccadEntityKind::Leader(leader) => leader.annotation_entity.into_iter().collect(),
+        IfccadEntityKind::BlockInstance { attributes, .. } => (attributes.iter())
+            .filter_map(|attribute| attribute.value.definition_id)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Give a dimension its own settings back, unless others came in their place.
 fn restore_overrides(dimension: &mut EntityCommon, residue: &dxf::Residue) -> Option<()> {
-    if residue.values.is_empty() && residue.instead_of.is_empty() {
+    if residue.is_empty() {
         return Some(());
     }
     let data = &mut dimension.extended_data;
@@ -1537,6 +1659,9 @@ impl Export<'_> {
                 self.reactors(&path, &reactors, &said);
                 if let Some(entity) = document.get_entity(*handle) {
                     self.properties(&path, entity.common());
+                    if let Some(commands) = &entity.common().graphic_data {
+                        self.set(&path, PICTURE, json!(hex(commands)));
+                    }
                     if let Some((name, value)) = dwg::beside_dxf(entity) {
                         self.set(&path, name, value);
                     }
@@ -1641,7 +1766,7 @@ fn schema(name: &str) -> Option<Value> {
     let value = match name {
         TYPE | ENTRY | BODY | PICTURE => text(),
         VALUES | XDATA | HEADER | HANDLES | INSTEAD_OF | REACTORS | PROPERTIES
-        | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS => texts(),
+        | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS | STORED => texts(),
         POSITION => json!({ "dataType": "Integer" }),
         RECORD => dwg::record_schema(),
         CLASSES => dwg::classes_schema(),
@@ -1934,9 +2059,14 @@ pub(super) fn import(
                 }
             }
             match document.get_entity(handle) {
-                None | Some(EntityType::Viewport(_)) => residues.insert(handle, residue),
-                Some(_) => partial.insert(handle, residue),
-            };
+                None | Some(EntityType::Viewport(_)) => {
+                    residues.insert(handle, residue);
+                }
+                Some(_) if residue.is_empty() => {}
+                Some(_) => {
+                    partial.insert(handle, residue);
+                }
+            }
         }
         import.data(document, path, handle);
         import.owned(document, node);
@@ -2019,6 +2149,7 @@ pub(super) fn import(
         .collect();
     ifcx_content::write(document, &file, &beside);
     dxf::finish(document, std::mem::take(&mut import.spelled));
+    stored::import(drawing, document, placed, import.losses);
     for edited in dxf::amend_entities(document, &partial)? {
         (import.losses).note(format!("what only CAD knew of an edited {edited}"));
     }
@@ -2556,6 +2687,9 @@ impl<'a> Import<'a> {
                 self.losses.note("an entity kept as DXF");
                 continue;
             };
+            if let Some(commands) = self.nodes[path].attributes.get(PICTURE) {
+                entity.common_mut().graphic_data = commands.as_str().and_then(bytes);
+            }
             for name in [BODY, SHAPE] {
                 if let Some(value) = self.nodes[path].attributes.get(name) {
                     if dwg::read_beside_dxf(value, &mut entity).is_none() {
