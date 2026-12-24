@@ -69,7 +69,7 @@ pub(super) fn capture_group(
     let mut roots: Vec<_> = entities
         .iter()
         .copied()
-        .filter(|e| needs_preservation(e))
+        .filter(|e| needs_preservation(e) && writer.document.layers.contains(&e.common().layer))
         .collect();
     if roots.is_empty() {
         return Ok(HashMap::new());
@@ -117,35 +117,34 @@ pub(super) fn capture_group(
         }
         match DocumentSelection::capture(document, &request_for(&roots)?) {
             Ok(captured) => break captured.selection,
-            // Content capture cannot carry (an attachment, a mode) keeps only
-            // the roots it belongs to out: they convert on their own, with the
-            // reason as a loss.
-            Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
+            // What capture cannot carry (an attachment, a mode, a layer without
+            // a handle) keeps only the roots it belongs to out: they convert
+            // on their own, with the reason as a loss.
+            Err(e) => {
                 let source = e.source.map(|k| k.handle);
                 let own = roots.iter().position(|r| Some(r.common().handle) == source);
                 let refused: Vec<(usize, SelectionError)> = match own {
                     Some(i) => vec![(i, e)],
                     // A record the roots depend on (a style, a dictionary):
                     // every root whose own capture is refused stays out, each
-                    // with the reason its own capture gives.
-                    None if !swept => {
-                        swept = true;
+                    // with the reason its own capture gives. Roots that only
+                    // refuse each other all stay out.
+                    None => {
                         let mut refused = Vec::new();
-                        for (i, root) in roots.iter().enumerate() {
-                            let alone =
-                                DocumentSelection::capture(document, &request_for(&[*root])?);
-                            if let Err(alone) = alone {
-                                if alone.kind == SelectionErrorKind::UnsupportedContent {
+                        if !swept {
+                            swept = true;
+                            for (i, root) in roots.iter().enumerate() {
+                                let alone = request_for(&[*root])?;
+                                if let Err(alone) = DocumentSelection::capture(document, &alone) {
                                     refused.push((i, alone));
                                 }
                             }
                         }
                         if refused.is_empty() {
-                            return Err(error(e));
+                            refused = (0..roots.len()).map(|i| (i, e.clone())).collect();
                         }
                         refused
                     }
-                    None => return Err(error(e)),
                 };
                 for (i, e) in refused.into_iter().rev() {
                     let root = roots.remove(i);
@@ -165,7 +164,6 @@ pub(super) fn capture_group(
                     );
                 }
             }
-            Err(e) => return Err(error(e)),
         }
     };
     let (version, bytes) = selection_storage::encode_versioned(&selection).map_err(error)?;
@@ -443,7 +441,7 @@ pub(super) fn restore(
             return Err(error("retained root requires a local block definition"));
         }
         if let Some(context) = context.as_deref_mut() {
-            context.remember_block(record.handle, block.id);
+            context.remember_block(record, block.id);
         }
         scopes.push((Owner::Block(record.handle), &block.entities));
     }

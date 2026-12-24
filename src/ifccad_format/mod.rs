@@ -8,6 +8,7 @@
 //! native CAD picture blocks within a supported planar profile. Pictures
 //! outside that profile and semantics IFCX cannot hold are reported as losses.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::rc::Rc;
@@ -554,6 +555,14 @@ impl Ifccad {
         #[cfg(feature = "mline-pilot")] mut context: Option<&mut IfccadRoundtripContext>,
     ) -> Result<IfccadExportOutcome, Error> {
         #[cfg(feature = "mline-pilot")]
+        let given = document;
+        // What IFCCAD has no word for hangs on a handle.
+        let mut numbered = Cow::Borrowed(document);
+        if lacks_handles(document) {
+            numbered.to_mut().assign_table_entry_handles();
+        }
+        let document = &*numbered;
+        #[cfg(feature = "mline-pilot")]
         let identities = context.as_deref().map(|context| context.identities());
         #[cfg(not(feature = "mline-pilot"))]
         let identities: Option<&identity::Identities> = None;
@@ -742,7 +751,7 @@ impl Ifccad {
         #[cfg(feature = "mline-pilot")]
         let saved = context
             .as_deref()
-            .map(|_| selection_preservation::SavedIdentities::from_writer(&writer));
+            .map(|_| selection_preservation::SavedIdentities::from_writer(&writer, given));
         let (losses, remarks) = writer.losses.into_parts();
         let outcome = IfccadExportOutcome {
             drawing: writer.drawing,
@@ -757,6 +766,23 @@ impl Ifccad {
         }
         Ok(outcome)
     }
+}
+
+/// Whether a command, or a file from before handles, made a table entry
+/// without one.
+fn lacks_handles(document: &Document) -> bool {
+    fn lacks<T: acadrust::tables::TableEntry>(table: &acadrust::tables::Table<T>) -> bool {
+        table.iter().any(|entry| entry.handle().is_null())
+    }
+    lacks(&document.layers)
+        || lacks(&document.line_types)
+        || lacks(&document.text_styles)
+        || lacks(&document.dim_styles)
+        || lacks(&document.app_ids)
+        || lacks(&document.views)
+        || lacks(&document.vports)
+        || lacks(&document.ucss)
+        || lacks(&document.block_records)
 }
 
 /// The empty drawing a first export of `document` starts from: what it is
@@ -1525,9 +1551,7 @@ impl Writer<'_> {
         // The id is known before the members convert, so a block that
         // (wrongly) inserts itself does not recurse forever.
         #[cfg(feature = "mline-pilot")]
-        let saved_id = self
-            .roundtrip
-            .and_then(|context| context.block_id(record.handle));
+        let saved_id = self.roundtrip.and_then(|context| context.block_id(record));
         #[cfg(not(feature = "mline-pilot"))]
         let saved_id = None;
         let id = match saved_id.or_else(|| self.identities.id(Domain::Block, record.handle)) {

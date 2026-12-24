@@ -330,7 +330,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         #[cfg(feature = "mline-pilot")]
         let retained = writer
             .roundtrip
-            .and_then(|context| context.pattern_id(linetype.handle));
+            .and_then(|context| context.pattern_id(linetype));
         #[cfg(not(feature = "mline-pilot"))]
         let retained = None;
         if key == "continuous"
@@ -523,9 +523,7 @@ pub(super) fn layer_out(writer: &mut Writer, layer: &Layer) -> Result<u64, Error
         }
     };
     #[cfg(feature = "mline-pilot")]
-    let retained = writer
-        .roundtrip
-        .and_then(|context| context.layer_id(layer.handle));
+    let retained = writer.roundtrip.and_then(|context| context.layer_id(layer));
     #[cfg(not(feature = "mline-pilot"))]
     let retained = None;
     let id = match retained.or_else(|| writer.identities.id(Domain::Layer, layer.handle)) {

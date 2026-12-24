@@ -2,9 +2,11 @@
 //! A document that has never been IFCCAD gets a round-trip context of its own.
 
 use opencaddocument::{
-    entities::{Line, MLine},
+    entities::{Insert, Line, MLine, Ray},
     ifccad::{encode_ifccad_document, IfccadDocument, IfccadLinePatternId},
-    Document, EntityType, Ifccad, IfccadRoundtripContext, Vector3,
+    tables::{BlockRecord, DimStyle, Layer, LineType},
+    types::LineWeight,
+    Document, EntityType, Handle, Ifccad, IfccadRoundtripContext, Vector3,
 };
 
 fn text(mut drawing: IfccadDocument) -> String {
@@ -146,5 +148,81 @@ fn drawings_of_your_own_keep_their_ids_from_the_first_export_on() {
         let bytes = std::fs::read(&path).unwrap();
         let mut reader = opencaddocument::DwgReader::from_stream(std::io::Cursor::new(bytes));
         first_and_second(&mut reader.read().unwrap());
+    }
+}
+
+/// A command can make a layer, a line type or a block without a handle.
+#[test]
+fn table_entries_without_a_handle_keep_their_ids() {
+    let mut document = Document::new();
+    let mut context = IfccadRoundtripContext::for_document(&document).unwrap();
+    let mut save = |document: &Document| {
+        let saved = Ifccad.export_ifccad_preserving(document, &mut context);
+        let saved = saved.unwrap();
+        assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+        saved.drawing
+    };
+    let ids = |drawing: &IfccadDocument, name: &str| {
+        let layer = drawing.layers.iter().find(|layer| layer.name == name);
+        let block = drawing.blocks.iter().find(|block| block.name == name);
+        let mut patterns = drawing.line_patterns.iter();
+        let pattern = patterns.find(|pattern| pattern.name == name);
+        (layer.unwrap().id, block.unwrap().id, pattern.unwrap().id.0)
+    };
+    let add = |document: &mut Document, name: &str| {
+        document.line_types.add(LineType::new(name)).unwrap();
+        let mut layer = Layer::new(name);
+        layer.line_type = name.into();
+        document.layers.add(layer).unwrap();
+        document.block_records.add(BlockRecord::new(name)).unwrap();
+        let insert = Insert::new(name, Vector3::ZERO);
+        let ray = Ray::new(Vector3::ZERO, Vector3::UNIT_X);
+        for mut entity in [line(1.0), EntityType::Insert(insert), EntityType::Ray(ray)] {
+            entity.common_mut().layer = name.into();
+            document.add_entity(entity).unwrap();
+        }
+    };
+
+    add(&mut document, "First");
+    let first = save(&document);
+    assert!(text(save(&document)) == text(first.clone()));
+    add(&mut document, "Second");
+    let second = save(&document);
+    assert_eq!(ids(&second, "First"), ids(&first, "First"));
+    assert_ne!(ids(&second, "Second"), ids(&first, "First"));
+
+    let mut own = Layer::new("Third");
+    own.handle = document.allocate_handle();
+    document.layers.add(own).unwrap();
+    let handle = document.allocate_handle();
+    let layer = document.layers.get_mut("First").unwrap();
+    assert_eq!(layer.handle, Handle::NULL);
+    layer.handle = handle;
+    let third = save(&document);
+    assert_eq!(ids(&third, "First"), ids(&first, "First"));
+    assert_eq!(ids(&third, "Second"), ids(&second, "Second"));
+}
+
+/// What IFCCAD has no word for hangs on the handle of an entry.
+#[test]
+fn a_table_entry_without_a_handle_keeps_what_ifccad_has_no_word_for() {
+    let mut document = Document::new();
+    for (name, weight) in [("One", LineWeight::Default), ("Two", LineWeight::W0_25)] {
+        let mut layer = Layer::new(name);
+        layer.line_weight = weight;
+        document.layers.add(layer).unwrap();
+        let mut style = DimStyle::new(name);
+        style.dimfit = if name == "One" { 3 } else { 4 };
+        document.dim_styles.add(style).unwrap();
+    }
+    let saved = Ifccad.export_ifccad(&document).unwrap();
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+    let opened = Ifccad.import_ifccad(&saved.drawing).unwrap().document;
+    for name in ["One", "Two"] {
+        let (before, after) = (document.layers.get(name), opened.layers.get(name));
+        let (before, after) = (before.unwrap(), after.unwrap());
+        assert_eq!(after.line_weight, before.line_weight);
+        let (before, after) = (document.dim_styles.get(name), opened.dim_styles.get(name));
+        assert_eq!(after.unwrap().dimfit, before.unwrap().dimfit);
     }
 }

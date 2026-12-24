@@ -1,8 +1,10 @@
 use super::{
     empty_preservation, error, Handle, IfccadDocument, IfccadEntity, IfccadLinePatternId, Owner,
 };
+use crate::ifccad_format::identity::Domain;
 use crate::ifccad_format::{Names, Writer, DRAWING_ID, HEADER_ID};
 use crate::{Document, Error};
+use acadrust::tables::{BlockRecord, Layer, LineType};
 use ifccad::{
     IfccadIdCounters, IfccadMode, IfccadOpaqueEntity, IfccadPreservationBinding,
     IfccadPreservationRecord, IfccadPreservationRecordId, IfccadPreservationSource,
@@ -35,12 +37,60 @@ pub struct IfccadRoundtripContext {
     packages: BTreeMap<IfccadPreservationRecordId, IfccadPreservationRecord>,
     current_packages: Packages,
     entities: HashMap<Handle, u64>,
-    layers: HashMap<Handle, u64>,
+    layers: Kept<u64>,
     layouts: HashMap<Handle, u64>,
-    blocks: HashMap<Handle, u64>,
-    patterns: HashMap<Handle, IfccadLinePatternId>,
+    blocks: Kept<u64>,
+    patterns: Kept<IfccadLinePatternId>,
     model_id: u64,
     roots: HashMap<Handle, (IfccadPreservationRecordId, Vec<IfccadPreservationBinding>)>,
+}
+
+/// The ids of the entries of a table from one save to the next: by handle, or
+/// by name for those the last save found without one.
+#[derive(Clone, Debug)]
+struct Kept<T> {
+    by_handle: HashMap<Handle, T>,
+    by_name: HashMap<String, T>,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            by_handle: HashMap::new(),
+            by_name: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Copy> Kept<T> {
+    fn get(&self, handle: Handle, name: &str) -> Option<T> {
+        (self.by_handle.get(&handle))
+            .or_else(|| self.by_name.get(&name.to_ascii_lowercase()))
+            .copied()
+    }
+
+    fn insert(&mut self, handle: Handle, name: &str, id: T) {
+        if handle.is_null() {
+            self.by_name.insert(name.to_ascii_lowercase(), id);
+        } else {
+            self.by_handle.insert(handle, id);
+        }
+    }
+
+    fn remember(&mut self, saved: Self) {
+        self.by_handle.extend(saved.by_handle);
+        self.by_name = saved.by_name;
+    }
+}
+
+impl<'n, T: Copy> FromIterator<(Handle, &'n str, T)> for Kept<T> {
+    fn from_iter<I: IntoIterator<Item = (Handle, &'n str, T)>>(entries: I) -> Self {
+        let mut kept = Self::default();
+        for (handle, name, id) in entries {
+            kept.insert(handle, name, id);
+        }
+        kept
+    }
 }
 
 /// The package an owner keeps its roots in: its id and its name.
@@ -187,9 +237,9 @@ impl IfccadRoundtripContext {
             .line_types
             .iter()
             .find(|pattern| pattern.name.eq_ignore_ascii_case("continuous"));
-        context
-            .patterns
-            .extend(continuous.map(|pattern| (pattern.handle, IfccadLinePatternId(0))));
+        if let Some(pattern) = continuous {
+            (context.patterns).insert(pattern.handle, &pattern.name, IfccadLinePatternId(0));
+        }
         Ok(context)
     }
 
@@ -212,10 +262,10 @@ impl IfccadRoundtripContext {
             current_packages: HashMap::new(),
             entities: HashMap::new(),
             roots: HashMap::new(),
-            layers: HashMap::new(),
+            layers: Kept::default(),
             layouts: HashMap::new(),
-            blocks: HashMap::new(),
-            patterns: HashMap::new(),
+            blocks: Kept::default(),
+            patterns: Kept::default(),
             model_id: drawing.model.id,
         }
     }
@@ -480,8 +530,8 @@ impl IfccadRoundtripContext {
         self.entities.get(&handle).copied()
     }
 
-    pub(in crate::ifccad_format) fn layer_id(&self, handle: Handle) -> Option<u64> {
-        self.layers.get(&handle).copied()
+    pub(in crate::ifccad_format) fn layer_id(&self, layer: &Layer) -> Option<u64> {
+        self.layers.get(layer.handle, &layer.name)
     }
 
     pub(super) fn remember_layout(&mut self, handle: Handle, id: u64) {
@@ -492,19 +542,19 @@ impl IfccadRoundtripContext {
         self.layouts.get(&handle).copied()
     }
 
-    pub(super) fn remember_block(&mut self, handle: Handle, id: u64) {
-        self.blocks.insert(handle, id);
+    pub(super) fn remember_block(&mut self, record: &BlockRecord, id: u64) {
+        self.blocks.insert(record.handle, &record.name, id);
     }
 
-    pub(in crate::ifccad_format) fn block_id(&self, handle: Handle) -> Option<u64> {
-        self.blocks.get(&handle).copied()
+    pub(in crate::ifccad_format) fn block_id(&self, record: &BlockRecord) -> Option<u64> {
+        self.blocks.get(record.handle, &record.name)
     }
 
     pub(in crate::ifccad_format) fn pattern_id(
         &self,
-        handle: Handle,
+        pattern: &LineType,
     ) -> Option<IfccadLinePatternId> {
-        self.patterns.get(&handle).copied()
+        self.patterns.get(pattern.handle, &pattern.name)
     }
 
     pub(super) fn remember_package(
@@ -544,19 +594,14 @@ impl IfccadRoundtripContext {
         document: &Document,
         names: &Names,
     ) {
-        self.layers.extend(
-            names
-                .layer_handles
-                .iter()
-                .map(|(&id, &handle)| (handle, id)),
-        );
-        self.patterns
-            .extend(names.line_patterns.iter().filter_map(|(&id, name)| {
-                document
-                    .line_types
-                    .get(name)
-                    .map(|pattern| (pattern.handle, id))
-            }));
+        for (&id, &handle) in &names.layer_handles {
+            self.layers.by_handle.insert(handle, id);
+        }
+        for (&id, name) in &names.line_patterns {
+            if let Some(pattern) = document.line_types.get(name) {
+                self.patterns.insert(pattern.handle, name, id);
+            }
+        }
     }
 
     pub(in crate::ifccad_format) fn remember_name(&mut self, document: &Document) {
@@ -602,7 +647,7 @@ impl IfccadRoundtripContext {
         if !document
             .line_types
             .iter()
-            .any(|pattern| self.pattern_id(pattern.handle) == Some(IfccadLinePatternId(0)))
+            .any(|pattern| self.pattern_id(pattern) == Some(IfccadLinePatternId(0)))
         {
             drawing.line_patterns.retain(|pattern| pattern.id.0 != 0);
         }
@@ -619,12 +664,19 @@ impl IfccadRoundtripContext {
         self.external_source_history
             .extend(saved.external_source_history);
         self.entities.extend(saved.entities);
-        self.layers.extend(saved.layers);
+        self.layers.remember(saved.layers);
         self.layouts.extend(saved.layouts);
-        self.blocks.extend(saved.blocks);
-        self.patterns.extend(saved.patterns);
+        self.blocks.remember(saved.blocks);
+        self.patterns.remember(saved.patterns);
         self.roots.extend(saved.roots);
         self.current_packages.extend(saved.packages);
+        // The next entry can get the handle that such an id reads as.
+        let layers = (self.layers.by_name.values()).map(|id| (Domain::Layer, *id));
+        let blocks = (self.blocks.by_name.values()).map(|id| (Domain::Block, *id));
+        let patterns = (self.patterns.by_name.values()).map(|id| (Domain::LinePattern, id.0));
+        for (domain, id) in layers.chain(blocks).chain(patterns) {
+            self.identities.displace(domain, id);
+        }
     }
 
     pub(in crate::ifccad_format) fn emit(&self, writer: &mut Writer<'_>) -> Result<(), Error> {
@@ -714,34 +766,36 @@ pub(in crate::ifccad_format) struct SavedIdentities {
     ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities,
     counters: IfccadIdCounters,
     entities: HashMap<Handle, u64>,
-    layers: HashMap<Handle, u64>,
+    layers: Kept<u64>,
     layouts: HashMap<Handle, u64>,
-    blocks: HashMap<Handle, u64>,
-    patterns: HashMap<Handle, IfccadLinePatternId>,
+    blocks: Kept<u64>,
+    patterns: Kept<IfccadLinePatternId>,
     roots: HashMap<Handle, (IfccadPreservationRecordId, Vec<IfccadPreservationBinding>)>,
     packages: Packages,
 }
 
 impl SavedIdentities {
-    pub(in crate::ifccad_format) fn from_writer(writer: &Writer<'_>) -> Self {
+    /// `document` is the one the writer has with a handle for every entry.
+    pub(in crate::ifccad_format) fn from_writer(writer: &Writer<'_>, document: &Document) -> Self {
         let entities = writer.entity_ids.clone();
-        let layers = writer
-            .document
-            .layers
-            .iter()
+        let layers = (document.layers.iter())
             .filter_map(|layer| {
-                writer
-                    .layers
-                    .get(&layer.name.to_ascii_lowercase())
-                    .map(|&id| (layer.handle, id))
+                let id = writer.layers.get(&layer.name.to_ascii_lowercase())?;
+                Some((layer.handle, layer.name.as_str(), *id))
             })
             .collect();
-        let patterns = writer
-            .document
-            .line_types
-            .iter()
+        let blocks = (document.block_records.iter())
+            .filter_map(|record| {
+                let id = (*writer.blocks.get(&record.name.to_ascii_lowercase())?)?;
+                Some((record.handle, record.name.as_str(), id))
+            })
+            .collect();
+        let patterns = (document.line_types.iter())
             .filter_map(|pattern| {
-                exported_pattern(writer, pattern.handle).map(|id| (pattern.handle, id))
+                let id = writer
+                    .line_patterns
+                    .get(&pattern.name.to_ascii_lowercase())?;
+                Some((pattern.handle, pattern.name.as_str(), *id))
             })
             .collect();
         let handles: HashMap<_, _> = entities.iter().map(|(&h, &id)| (id, h)).collect();
@@ -801,7 +855,7 @@ impl SavedIdentities {
             entities,
             layers,
             layouts: writer.layout_ids.clone(),
-            blocks: writer.block_ids.clone(),
+            blocks,
             patterns,
             roots,
             packages: writer.packages.clone(),

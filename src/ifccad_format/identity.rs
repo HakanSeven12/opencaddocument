@@ -209,6 +209,11 @@ impl Identities {
         self
     }
 
+    /// Take `id` for an object without the handle that it reads as.
+    pub(super) fn displace(&mut self, domain: Domain, id: u64) {
+        self.displaced.insert((domain, id));
+    }
+
     /// The handle for `id`, or a null handle when it needs a new one.
     pub(super) fn handle(&self, domain: Domain, id: u64) -> Handle {
         match self.displaced.contains(&(domain, id)) {
