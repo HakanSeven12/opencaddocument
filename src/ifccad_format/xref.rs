@@ -211,23 +211,28 @@ impl Writer<'_> {
                 };
             let fingerprint_guid =
                 external_sources::dwg_xref_fingerprint_guid(self.document, record)?;
+            let base_point = array(record.base_point);
+            let insertion_unit = (record.units != 0).then(|| unit_name(record.units));
             IfccadExternalSource {
                 id: self.drawing.id_counters.allocate_external_source_id()?,
                 name: record.name.clone(),
                 location,
                 cad_path_spelling: Some(record.xref_path.clone()),
-                source: if record.xref_path.to_ascii_lowercase().ends_with(".dxf") {
-                    IfccadExternalSourceContent::Dxf {
-                        base_point: array(record.base_point),
-                        insertion_unit: (record.units != 0).then(|| unit_name(record.units)),
+                source: match extension(&record.xref_path).as_str() {
+                    "ifccad" | "ifcx" | "cbor" => IfccadExternalSourceContent::Ifccad {
+                        base_point,
+                        insertion_unit,
+                    },
+                    "dxf" => IfccadExternalSourceContent::Dxf {
+                        base_point,
+                        insertion_unit,
                         fingerprint_guid,
-                    }
-                } else {
-                    IfccadExternalSourceContent::Dwg {
-                        base_point: array(record.base_point),
-                        insertion_unit: (record.units != 0).then(|| unit_name(record.units)),
+                    },
+                    _ => IfccadExternalSourceContent::Dwg {
+                        base_point,
+                        insertion_unit,
                         fingerprint_guid,
-                    }
+                    },
                 },
             }
         };
@@ -287,4 +292,11 @@ impl Writer<'_> {
             },
         })))
     }
+}
+
+/// The extension in a CAD path, which can have separators of either kind.
+fn extension(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    extension.unwrap_or_default().to_ascii_lowercase()
 }
