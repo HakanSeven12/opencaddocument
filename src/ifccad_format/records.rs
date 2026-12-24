@@ -1101,7 +1101,10 @@ fn needs_whole_drawing(drawing: &IfccadDocument, ids: &HashSet<u64>) -> bool {
     })
 }
 
-fn entity_lists(drawing: &mut IfccadDocument) -> impl Iterator<Item = &mut Vec<IfccadEntity>> {
+/// The entities of each block, sheet and the model.
+pub(super) fn entity_lists(
+    drawing: &mut IfccadDocument,
+) -> impl Iterator<Item = &mut Vec<IfccadEntity>> {
     let papers = (drawing.paper_layouts.iter_mut()).map(|paper| &mut paper.entities);
     let blocks = drawing.blocks.iter_mut().map(|block| &mut block.entities);
     std::iter::once(&mut drawing.model.entities)

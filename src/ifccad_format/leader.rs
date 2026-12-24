@@ -429,7 +429,7 @@ pub(super) fn tolerance_in(
     Ok(EntityType::Tolerance(target))
 }
 /// Name what each leader points its text or label at. One that points at what
-/// IFCCAD has no kind for is kept as CAD has it.
+/// is no annotation in IFCCAD is kept as CAD has it.
 pub(super) fn link_export(writer: &mut Writer) {
     let mut refused = Vec::new();
     let ids = &writer.entity_ids;
@@ -444,20 +444,22 @@ pub(super) fn link_export(writer: &mut Writer) {
             _ => None,
         })
         .collect();
-    for entity in writer
-        .drawing
-        .blocks
-        .iter_mut()
-        .flat_map(|b| &mut b.entities)
-        .chain(
-            writer
-                .drawing
-                .paper_layouts
-                .iter_mut()
-                .flat_map(|l| &mut l.entities),
-        )
-        .chain(&mut writer.drawing.model.entities)
-    {
+    let annotations: HashMap<_, _> = (records::entity_lists(&mut writer.drawing).enumerate())
+        .flat_map(|(list, entities)| entities.iter().map(move |entity| (list, entity)))
+        .filter_map(|(list, entity)| {
+            let entity = entity.as_native()?;
+            let kind = match entity.kind {
+                IfccadEntityKind::MText(_) => IfccadLeaderAnnotationKind::MText,
+                IfccadEntityKind::Tolerance(_) => IfccadLeaderAnnotationKind::Tolerance,
+                IfccadEntityKind::BlockInstance { .. } => IfccadLeaderAnnotationKind::Block,
+                _ => return None,
+            };
+            Some(((list, entity.id), kind))
+        })
+        .collect();
+    let entities = (records::entity_lists(&mut writer.drawing).enumerate())
+        .flat_map(|(list, entities)| entities.iter_mut().map(move |entity| (list, entity)));
+    for (list, entity) in entities {
         let IfccadEntity::Native(entity) = entity else {
             continue;
         };
@@ -465,9 +467,11 @@ pub(super) fn link_export(writer: &mut Writer) {
         match &mut entity.kind {
             IfccadEntityKind::Leader(leader) => {
                 if let Some(target) = source.and_then(|h| targets.get(h)) {
-                    leader.annotation_entity = ids.get(target).copied();
+                    let is_annotation =
+                        |id: &u64| annotations.get(&(list, *id)) == Some(&leader.annotation_kind);
+                    leader.annotation_entity = ids.get(target).copied().filter(is_annotation);
                     if leader.annotation_entity.is_none() {
-                        refused.push((source, "LEADER annotation target was not converted"));
+                        refused.push((source, "LEADER annotation target is no annotation"));
                     }
                 }
             }

@@ -1059,25 +1059,32 @@ fn a_hatch_keeps_the_object_it_was_drawn_from() {
 }
 
 #[test]
-fn an_object_that_refers_to_one_ifccad_has_no_kind_for_does_not_stop_the_save() {
+fn a_leader_at_something_that_is_no_annotation_does_not_stop_the_save() {
     let mut document = Document::new();
-    let first = document.add_entity(line(0.0)).unwrap();
+    let line = document.add_entity(line(0.0)).unwrap();
     let face = face(&mut document);
-    let mut leader = Leader::from_vertices(vec![Vector3::ZERO, Vector3::new(3.0, 3.0, 0.0)]);
-    leader.annotation_handle = face;
-    let leader = document.add_entity(EntityType::Leader(leader)).unwrap();
-    let last = document.add_entity(line(2.0)).unwrap();
+    let mut placed = vec![line, face];
+    let mut leaders = Vec::new();
+    for target in placed.clone() {
+        let mut leader = Leader::from_vertices(vec![Vector3::ZERO, Vector3::new(3.0, 3.0, 0.0)]);
+        leader.annotation_handle = target;
+        let leader = document.add_entity(EntityType::Leader(leader)).unwrap();
+        leaders.push((leader, target));
+        placed.push(leader);
+    }
 
     let opened = open(&save(&open(&save(&document))));
 
     let order: Vec<_> = (opened.model_space_entities())
         .map(|entity| entity.common().handle)
         .collect();
-    assert_eq!(order, [first, face, leader, last]);
-    let Some(EntityType::Leader(found)) = opened.get_entity(leader) else {
-        panic!("the leader")
-    };
-    assert_eq!(found.annotation_handle, face);
+    assert_eq!(order, placed);
+    for (leader, target) in leaders {
+        let Some(EntityType::Leader(found)) = opened.get_entity(leader) else {
+            panic!("the leader")
+        };
+        assert_eq!(found.annotation_handle, target);
+    }
 }
 
 fn natives(drawing: &mut IfccadDocument) -> impl Iterator<Item = &mut IfccadEntityKind> {
