@@ -138,12 +138,6 @@ fn add_picture(document: &mut Document, parts: Vec<EntityType>) {
     d.base_mut().block_name = "*D1".into();
 }
 
-/// Writing succeeds and reports the dimension's picture as left out.
-fn picture_dropped(document: &Document) -> bool {
-    let (_, losses) = Ifccad.write(document).unwrap();
-    losses.iter().any(|loss| loss.message.contains("graphics"))
-}
-
 /// Writing leaves the picture to the block it is, which is there whole when the
 /// drawing is opened again. Returns that drawing and the reason given.
 fn picture_kept_as_block(document: &Document) -> (Document, String) {
@@ -742,7 +736,7 @@ fn unsupported_visual_common_state_leaves_the_picture_to_its_block() {
 }
 
 #[test]
-fn dangling_picture_links_and_nonfinite_picture_coordinates_leave_the_picture_out() {
+fn nonfinite_picture_coordinates_leave_the_picture_to_its_block_and_a_missing_block_is_no_loss() {
     let (mut document, _) = read(&source());
     let mut bad = Line::from_points(Vector3::new(f64::NAN, 0., 0.), Vector3::new(1., 0., 0.));
     bad.common.layer = "0".into();
@@ -759,7 +753,8 @@ fn dangling_picture_links_and_nonfinite_picture_coordinates_leave_the_picture_ou
         panic!()
     };
     d.base_mut().block_name = "Missing".into();
-    assert!(picture_dropped(&document));
+    let (_, losses) = Ifccad.write(&document).unwrap();
+    assert!(!losses.iter().any(|loss| loss.message.contains("graphics")));
 }
 
 fn marker(drawing: &mut IfccadDocument, kind: IfccadEntityKind) -> u64 {

@@ -199,7 +199,7 @@ pub(super) fn capture_group(
         let common = entity.common();
         let layer_id = *writer
             .layers
-            .get(&common.layer.to_ascii_lowercase())
+            .get(&name_key(&common.layer))
             .ok_or_else(|| error("source layer did not convert"))?;
         let id = writer.entity_id(common.handle)?;
         let (record_id, bindings) = writer.preserved_identity(common.handle)?;
@@ -659,7 +659,7 @@ fn restore_one(
         appearance_in(&appearance.appearance, names, &mut current, losses);
         current.linetype_scale = appearance.line_pattern_scale;
     }
-    let linetype = match current.linetype.to_ascii_lowercase().as_str() {
+    let linetype = match name_key(&current.linetype).as_str() {
         "" | "bylayer" => RootLineType::ByLayer,
         "byblock" => RootLineType::ByBlock,
         _ => {

@@ -17,6 +17,7 @@ use opencaddocument::entities::{
     Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
+    AssocDimensionAssociation, AssocDimensionReference, AssociativeData, AssociativeObject,
     ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Sun, XRecord,
     XRecordEntry, XRecordValue,
 };
@@ -1228,16 +1229,18 @@ fn what_is_on_a_sheet_without_a_layout_object_stays() {
 /// IFCCAD leaves the size of a text between two points to who draws it.
 #[test]
 fn a_text_between_two_points_keeps_its_size() {
-    for alignment in [
-        TextHorizontalAlignment::Aligned,
-        TextHorizontalAlignment::Fit,
+    for (alignment, height, width_factor) in [
+        (TextHorizontalAlignment::Aligned, 2.5, 0.7),
+        (TextHorizontalAlignment::Fit, 2.5, 0.7),
+        (TextHorizontalAlignment::Aligned, 1.0, 0.7),
+        (TextHorizontalAlignment::Fit, 2.5, 1.0),
     ] {
         let mut document = Document::new();
         let mut text = Text::with_value("ABC", Vector3::ZERO);
         text.horizontal_alignment = alignment;
         text.alignment_point = Some(Vector3::new(8.0, 0.0, 0.0));
-        text.height = 2.5;
-        text.width_factor = 0.7;
+        text.height = height;
+        text.width_factor = width_factor;
         let drawn = document.add_entity(EntityType::Text(text)).unwrap();
 
         let opened = open(&save(&open(&save(&document))));
@@ -1250,6 +1253,91 @@ fn a_text_between_two_points_keeps_its_size() {
         assert_eq!(after.height, before.height);
         assert_eq!(after.width_factor, before.width_factor);
     }
+}
+
+/// A dimension on a sheet that measures the model through a viewport. Open CAD
+/// Studio hangs its association from the dimension, another program may leave
+/// it where nothing leads to it.
+#[test]
+fn a_dimension_through_a_viewport_keeps_its_association_and_measurement() {
+    for is_led_to in [true, false] {
+        let mut document = Document::new();
+        let measured = document.add_entity(line(50.0)).unwrap();
+        let viewport = EntityType::Viewport(Box::default());
+        let viewport = document.add_paper_space_entity(viewport).unwrap();
+        let mut dimension = DimensionAligned::new(Vector3::ZERO, Vector3::new(50.0, 0.0, 0.0));
+        dimension.definition_point = Vector3::new(50.0, 10.0, 0.0);
+        dimension.base.definition_point = dimension.definition_point;
+        dimension.base.actual_measurement = 100.0;
+        let dimension = EntityType::Dimension(Box::new(Dimension::Aligned(dimension)));
+        let dimension = document.add_paper_space_entity(dimension).unwrap();
+        let owner = match is_led_to {
+            true => document.ensure_extension_dictionary(dimension),
+            false => document.header.named_objects_dict_handle,
+        };
+        let association = document.allocate_handle();
+        let mut object = AssociativeObject::new("DIMASSOC", "AcDbDimAssoc");
+        object.handle = association;
+        object.owner = owner;
+        let reference = |marker| AssocDimensionReference {
+            class_name: "AcDbOsnapPointRef".into(),
+            osnap_type: 1,
+            xrefs: vec![viewport, measured],
+            main_subent_type: 1,
+            main_gs_marker: marker,
+            ..Default::default()
+        };
+        let known = AssocDimensionAssociation {
+            associativity: 3,
+            trans_space: true,
+            dimension,
+            references: [vec![reference(0)], vec![reference(1)], vec![], vec![]],
+            ..Default::default()
+        };
+        object.data = AssociativeData::DimensionAssociation(known.clone());
+        (document.objects).insert(association, ObjectType::Associative(object));
+        if is_led_to {
+            let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&owner) else {
+                panic!("no extension dictionary");
+            };
+            entries.add_entry("ACAD_DIMASSOC", association);
+        }
+
+        let opened = open(&save(&open(&save(&document))));
+
+        let Some(ObjectType::Associative(object)) = opened.objects.get(&association) else {
+            panic!("no association");
+        };
+        assert_eq!(object.owner, owner);
+        assert_eq!(object.data, AssociativeData::DimensionAssociation(known));
+        let Some(EntityType::Dimension(dimension)) = opened.get_entity(dimension) else {
+            panic!("no dimension");
+        };
+        assert_eq!(dimension.base().actual_measurement, 100.0);
+    }
+}
+
+/// A CAD file may name a layer in other letters than the layer has itself.
+#[test]
+fn an_entity_finds_its_layer_whatever_the_case_of_its_letters() {
+    let mut document = Document::new();
+    let mut layer = Layer::new("Survey_Ä");
+    layer.handle = document.allocate_handle();
+    layer.line_weight = LineWeight::Value(70);
+    let handle = layer.handle;
+    document.layers.add(layer).unwrap();
+    let mut drawn = line(1.0);
+    drawn.common_mut().layer = "Survey_ä".into();
+    document.add_entity(drawn).unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let layers: Vec<_> = (opened.layers.iter())
+        .filter(|layer| layer.name.starts_with("Survey"))
+        .collect();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].handle, handle);
+    assert_eq!(layers[0].line_weight, LineWeight::Value(70));
 }
 
 /// A CAD program asks for the attributes of a block that says it has them.

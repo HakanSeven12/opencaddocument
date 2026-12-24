@@ -163,7 +163,7 @@ pub(super) fn assignments_out(writer: &mut Writer<'_>) {
     let document = writer.document;
     let styles = &mut writer.drawing.plot_styles;
     for layer in document.layers.iter() {
-        let Some(&id) = writer.layers.get(&layer.name.to_ascii_lowercase()) else {
+        let Some(&id) = writer.layers.get(&name_key(&layer.name)) else {
             continue;
         };
         let handle = layer.plotstyle_handle;

@@ -101,6 +101,8 @@ const DISAGREEING: &str =
     "IFCX content of an object that differs from another object of the same thing";
 const DICTIONARY: &str = "DICTIONARY";
 const XRECORD: &str = "XRECORD";
+/// What the children are called that a record owns outside any dictionary.
+const OWNED: &str = "owned";
 
 /// Dictionaries whose content the conversion turns into IFCCAD.
 const CONVERTED_DICTIONARIES: [&str; 9] = [
@@ -639,6 +641,7 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         held: (writer.table_data_links.keys().copied())
             .chain(plot_styles::held(document, &writer.drawing.plot_styles))
             .chain(ifcx_content::held(document))
+            .chain(ifc_continuity::held(document))
             .chain(dimension::held_associations(document, &writer.entity_ids))
             .collect(),
         whole: false,
@@ -797,8 +800,8 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     if let Some(carried) = &document.header.dxf_dim_variables {
         export.set(&prefix, DIMENSION_VARIABLES, json!(carried));
     }
-    let kept = export.convert(&omitted)?;
     let refused = std::mem::take(&mut writer.refused);
+    let kept = export.convert(&omitted, &refused)?;
     for (handle, reason) in &refused {
         if !kept.contains(handle) {
             export.lose(reason.clone());
@@ -1367,21 +1370,19 @@ fn converted_paths(writer: &Writer, prefix: &str) -> Vec<(Handle, String)> {
                 .map(|(handle, id)| (*handle, format!("{prefix}/textStyle/{}", id.0))),
         )
         .chain(document.layers.iter().filter_map(|layer| {
-            let id = writer.layers.get(&layer.name.to_ascii_lowercase())?;
+            let id = writer.layers.get(&name_key(&layer.name))?;
             Some((layer.handle, format!("{prefix}/layer/{id}")))
         }))
         .chain(document.block_records.iter().filter_map(|record| {
-            let id = (*writer.blocks.get(&record.name.to_ascii_lowercase())?)?;
+            let id = (*writer.blocks.get(&name_key(&record.name))?)?;
             Some((record.handle, format!("{prefix}/block/{id}")))
         }))
         .chain(document.line_types.iter().filter_map(|pattern| {
-            let id = writer
-                .line_patterns
-                .get(&pattern.name.to_ascii_lowercase())?;
+            let id = writer.line_patterns.get(&name_key(&pattern.name))?;
             Some((pattern.handle, format!("{prefix}/linePattern/{}", id.0)))
         }))
         .chain(document.dim_styles.iter().filter_map(|style| {
-            let (id, _) = writer.dim_styles.get(&style.name.to_ascii_lowercase())?;
+            let (id, _) = writer.dim_styles.get(&name_key(&style.name))?;
             Some((style.handle, format!("{prefix}/dimensionStyle/{}", id.0)))
         }))
         .chain(
@@ -1389,7 +1390,7 @@ fn converted_paths(writer: &Writer, prefix: &str) -> Vec<(Handle, String)> {
                 .map(|(handle, id)| (*handle, format!("{prefix}/modelWindow/{}", id.0))),
         )
         .chain(document.ucss.iter().filter_map(|ucs| {
-            let id = writer.ucs_ids.get(&ucs.name.to_ascii_lowercase())?;
+            let id = writer.ucs_ids.get(&name_key(&ucs.name))?;
             Some((ucs.handle, format!("{prefix}/ucs/{}", id.0)))
         }))
         .chain(
@@ -1594,7 +1595,7 @@ impl Export<'_> {
     fn owned_by(&mut self, path: &str, handle: Handle) {
         for owned in self.owned.get(&handle).into_iter().flatten() {
             if !self.is_covered(*owned, &self.document.objects[owned]) {
-                let name = format!("owned{}", owned.value());
+                let name = format!("{OWNED}{}", owned.value());
                 self.pending.push((*owned, path.to_owned(), name));
             }
         }
@@ -1661,8 +1662,24 @@ impl Export<'_> {
 
     /// Spell the pending records and the omitted entities out in DXF.
     /// Returns what the drawing now holds that way.
-    fn convert(&mut self, omitted: &[Omitted]) -> Result<HashSet<Handle>, Error> {
+    fn convert(
+        &mut self,
+        omitted: &[Omitted],
+        refused: &HashMap<Handle, String>,
+    ) -> Result<HashSet<Handle>, Error> {
         let document = self.document;
+        // None is left behind for want of an object that leads to it: a foreign
+        // record names others in ways only its program can follow, and a program
+        // may write one its owner does not list.
+        let mut unled: Vec<_> = (document.objects.iter())
+            .filter(|(handle, object)| {
+                dwg::foreign_object(object).is_some()
+                    || !matches!(object, ObjectType::XRecord(_))
+                        && (refused.contains_key(handle) || !self.is_held(**handle, object))
+            })
+            .map(|(handle, _)| *handle)
+            .collect();
+        unled.sort_unstable();
         self.whole = true;
         for entity in omitted {
             let path = self.path(entity.handle);
@@ -1672,18 +1689,11 @@ impl Export<'_> {
         }
         let mut objects = HashSet::new();
         self.reach(&mut objects, 0);
-        // A foreign record names others in ways only its program can follow, so
-        // none of them is left behind for want of a known owner.
         let drawing = format!("/cad/d{}", self.drawing_id);
-        let mut foreign: Vec<_> = (document.objects.iter())
-            .filter(|(_, object)| dwg::foreign_object(object).is_some())
-            .map(|(handle, _)| *handle)
-            .collect();
-        foreign.sort_unstable();
-        for handle in foreign {
+        for handle in unled {
             if !objects.contains(&handle) {
                 let known = self.pending.len();
-                let name = format!("owned{}", handle.value());
+                let name = format!("{OWNED}{}", handle.value());
                 self.pending.push((handle, drawing.clone(), name));
                 self.reach(&mut objects, known);
             }
@@ -1765,21 +1775,23 @@ impl Export<'_> {
         Ok(kept)
     }
 
-    /// Name what the drawing holds in no way at all. A dictionary is its
-    /// entries, which are named themselves.
+    /// Whether the drawing holds `object`, but for the records still pending. A
+    /// dictionary is its entries, which are held themselves.
+    fn is_held(&self, handle: Handle, object: &ObjectType) -> bool {
+        matches!(
+            object,
+            ObjectType::Dictionary(_) | ObjectType::DictionaryWithDefault(_)
+        ) || self.held.contains(&handle)
+            || self.nodes.contains_key(&self.path(handle))
+            || self.is_covered(handle, object)
+            || is_standard(object)
+    }
+
+    /// Name what the drawing holds in no way at all.
     fn miss(&mut self, kept: &HashSet<Handle>) {
         self.whole = false;
         let missed: Vec<&ObjectType> = (self.document.objects.iter())
-            .filter(|(handle, object)| {
-                !matches!(
-                    object,
-                    ObjectType::Dictionary(_) | ObjectType::DictionaryWithDefault(_)
-                ) && !kept.contains(handle)
-                    && !self.held.contains(handle)
-                    && !self.nodes.contains_key(&self.path(**handle))
-                    && !self.is_covered(**handle, object)
-                    && !is_standard(object)
-            })
+            .filter(|(handle, object)| !kept.contains(handle) && !self.is_held(**handle, object))
             .map(|(_, object)| object)
             .collect();
         for object in missed {
@@ -2335,6 +2347,12 @@ impl<'a> Import<'a> {
             let owner = match record_id(self.drawing_id, path) {
                 Some(id) => Handle::new(id),
                 None if *path == format!("{prefix}/{ROOT}") => root,
+                // What no object leads to belongs to the drawing.
+                None if path == prefix => {
+                    let unled = (node.children.iter()).filter(|(name, _)| name.starts_with(OWNED));
+                    owners.extend(unled.filter_map(|(_, child)| Some((child.as_ref()?, root))));
+                    continue;
+                }
                 None => match placed.handle(document, prefix, path) {
                     Some(handle) => handle,
                     None => continue,

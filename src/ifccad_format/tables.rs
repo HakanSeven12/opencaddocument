@@ -258,7 +258,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             Some(id) => IfccadTextStyleId(id),
             None => writer.drawing.id_counters.allocate_text_style_id()?,
         };
-        writer.styles.insert(style.name.to_ascii_lowercase(), id);
+        writer.styles.insert(name_key(&style.name), id);
         writer.style_handles.insert(style.handle, id);
         let annotation = annotation::export_definition(
             document,
@@ -277,7 +277,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
 
     // The template's continuous pattern (id 0) stands for the document's.
     for linetype in document.line_types.iter() {
-        let key = linetype.name.to_ascii_lowercase();
+        let key = name_key(&linetype.name);
         if key == "bylayer" || key == "byblock" {
             continue;
         }
@@ -387,7 +387,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             Some(id) => IfccadUcsId(id),
             None => writer.drawing.id_counters.allocate_ucs_id()?,
         };
-        writer.ucs_ids.insert(ucs.name.to_ascii_lowercase(), id);
+        writer.ucs_ids.insert(name_key(&ucs.name), id);
         writer.drawing.ucs_definitions.push(IfccadUcsDefinition {
             id,
             name: ucs.name.clone(),
@@ -395,10 +395,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             elevation: ucs.elevation,
         });
     }
-    let current = match writer
-        .ucs_ids
-        .get(&header.model_space_ucs_name.to_ascii_lowercase())
-    {
+    let current = match writer.ucs_ids.get(&name_key(&header.model_space_ucs_name)) {
         Some(id) => Some(IfccadUcsSelection::Named(*id)),
         None => frame_out(
             header.model_space_ucs_origin,
@@ -505,10 +502,7 @@ fn frame_out(origin: Vector3, x: Vector3, y: Vector3) -> Option<CoordinateFrame3
 
 /// Add `layer` to the drawing and return its id there.
 pub(super) fn layer_out(writer: &mut Writer, layer: &Layer) -> Result<u64, Error> {
-    let line_pattern = match writer
-        .line_patterns
-        .get(&layer.line_type.to_ascii_lowercase())
-    {
+    let line_pattern = match writer.line_patterns.get(&name_key(&layer.line_type)) {
         Some(id) => *id,
         None => {
             writer.losses.located_loss(
@@ -530,7 +524,7 @@ pub(super) fn layer_out(writer: &mut Writer, layer: &Layer) -> Result<u64, Error
         Some(id) => id,
         None => writer.drawing.id_counters.allocate_layer_id()?,
     };
-    writer.layers.insert(layer.name.to_ascii_lowercase(), id);
+    writer.layers.insert(name_key(&layer.name), id);
     writer.drawing.layers.push(IfccadLayer {
         id,
         name: layer.name.clone(),

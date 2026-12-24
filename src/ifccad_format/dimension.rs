@@ -722,11 +722,7 @@ fn pattern_choice_out(
         .line_types
         .iter()
         .find(|linetype| !handle.is_null() && linetype.handle == handle)
-        .and_then(|linetype| {
-            writer
-                .line_patterns
-                .get(&linetype.name.to_ascii_lowercase())
-        })
+        .and_then(|linetype| writer.line_patterns.get(&name_key(&linetype.name)))
         .map_or(DimensionAppearanceChoice::InheritEntity, |id| {
             DimensionAppearanceChoice::Explicit(*id)
         })
@@ -811,7 +807,7 @@ pub(super) fn write_styles(writer: &mut Writer) -> Result<(), Error> {
 /// first.
 pub(super) fn write_style(writer: &mut Writer, name: &str) -> Result<(), Error> {
     let document = writer.document;
-    let key = name.to_ascii_lowercase();
+    let key = name_key(name);
     let Some(style) = document.dim_styles.get(name) else {
         return Ok(());
     };
@@ -935,7 +931,7 @@ pub(super) fn dimension_out(
         ),
     };
     write_style(writer, &base.style_name).ok()?;
-    let key = base.style_name.to_ascii_lowercase();
+    let key = name_key(&base.style_name);
     let key = match writer.dim_styles.contains_key(&key) {
         true => key,
         false => "standard".to_string(),
@@ -945,7 +941,7 @@ pub(super) fn dimension_out(
     let style = document
         .dim_styles
         .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(&key))?;
+        .find(|s| name_key(&s.name) == key)?;
 
     let normal = base.normal;
     let origin = to_ocs(line, normal);
@@ -1039,6 +1035,13 @@ pub(super) fn dimension_out(
     if base.horizontal_direction != 0.0 {
         writer.losses.note("dimension text direction");
     }
+    if let Ok(measurement) = evaluate_dimension(&definition) {
+        let measured = measured(measurement);
+        let given = base.actual_measurement;
+        if (given - measured).abs() > 1e-9 * measured.abs().max(1.0) {
+            writer.losses.note("the measurement a dimension gives");
+        }
+    }
     let mut unsaid = Losses::default();
     let associations = associations_out(document, dimension, &mut unsaid);
     let unsaid = unsaid.take_messages();
@@ -1066,6 +1069,12 @@ pub(super) fn dimension_out(
         ifc_xref_anchors: Vec::new(),
         graphics: None,
     })))
+}
+
+fn measured(measurement: DimensionMeasurement) -> f64 {
+    match measurement {
+        DimensionMeasurement::Distance(value) | DimensionMeasurement::Angle(value) => value,
+    }
 }
 
 pub(super) fn dimension_in(
@@ -1144,9 +1153,7 @@ pub(super) fn dimension_in(
     base.normal = normal;
     base.definition_point = dimension_point;
     if let Ok(measurement) = evaluate_dimension(&source.definition) {
-        base.actual_measurement = match measurement {
-            DimensionMeasurement::Distance(v) | DimensionMeasurement::Angle(v) => v,
-        };
+        base.actual_measurement = measured(measurement);
     }
     base.set_text_override(label_in(&source.label));
     if let DimensionTextPlacement::Explicit {

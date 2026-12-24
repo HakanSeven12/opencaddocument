@@ -868,7 +868,7 @@ fn merge_paragraph(parent: &ParagraphFormat, child: &ParagraphFormat) -> Paragra
 // ---------------------------------------------------------------- MTEXT entity
 
 pub(super) fn mtext_out(writer: &mut Writer, mtext: &MText) -> Option<IfccadEntityKind> {
-    let style_id = *writer.styles.get(&mtext.style.to_ascii_lowercase())?;
+    let style_id = *writer.styles.get(&name_key(&mtext.style))?;
     if mtext.height.is_nan() || mtext.height <= 0.0 {
         return None;
     }

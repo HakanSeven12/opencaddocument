@@ -104,7 +104,7 @@ fn value_out(
             w.losses.note("attribute MText cannot be represented without changing active content; entire attribute omitted");
             return Ok(None);
         }
-        let Some(layer_id) = w.layers.get(&m.common.layer.to_ascii_lowercase()).copied() else {
+        let Some(layer_id) = w.layers.get(&name_key(&m.common.layer)).copied() else {
             return Err(annotation::invalid("unresolved embedded attribute layer"));
         };
         Some(Box::new(IfccadAttributeMText {
@@ -190,7 +190,7 @@ pub(super) fn children_out(
         };
         let layer_id = *w
             .layers
-            .get(&a.common.layer.to_ascii_lowercase())
+            .get(&name_key(&a.common.layer))
             .ok_or_else(|| annotation::invalid("unresolved attribute layer"))?;
         let id = match w.identities.id(Domain::Entity, a.common.handle) {
             Some(id) => id,

@@ -41,6 +41,13 @@ fn saved_v3_dxf_can_pass_through_native_formats_and_both_physical_cad_formats() 
     let (source, _) = Dxf.read(V3_DXF).unwrap();
     let original_block = xref_block(&source);
     let exported = Ifccad.export_ifccad(&source).unwrap();
+    let packets = exported.losses.iter();
+    assert_eq!(
+        packets
+            .filter(|loss| loss.message.contains("XRecord"))
+            .count(),
+        0
+    );
     let original = &exported.drawing;
     let original_definition = ifc_definition(original);
     let packet = original_definition.continuity.as_ref().unwrap();

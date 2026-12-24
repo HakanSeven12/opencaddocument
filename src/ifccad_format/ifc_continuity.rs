@@ -53,6 +53,13 @@ fn dictionary(document: &Document) -> Result<Option<&Dictionary>, String> {
     }
 }
 
+/// The comparison packets, which IFCCAD holds as the references they are of.
+pub(super) fn held(document: &Document) -> Vec<Handle> {
+    let dictionary = dictionary(document).ok().flatten();
+    let entries = dictionary.map_or(&[][..], |dictionary| &dictionary.entries);
+    entries.iter().map(|(_, handle)| *handle).collect()
+}
+
 fn token_is_valid(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 128

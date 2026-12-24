@@ -408,11 +408,7 @@ pub(super) fn format_out(writer: &Writer<'_>, source: &CellStyle) -> CellFormat 
                 source
                     .text_style_handle
                     .and_then(|handle| writer.style_handles.get(&handle))
-                    .or_else(|| {
-                        writer
-                            .styles
-                            .get(&source.text_style_name.to_ascii_lowercase())
-                    })
+                    .or_else(|| writer.styles.get(&name_key(&source.text_style_name)))
                     .map(|style| style.0)
             })
             .flatten(),
@@ -664,7 +660,7 @@ fn border_out(writer: &Writer<'_>, value: &CellBorder) -> Border {
                             .iter()
                             .find(|line| line.handle == handle)
                     })
-                    .map(|line| line.name.to_ascii_lowercase());
+                    .map(|line| name_key(&line.name));
                 match name.as_deref() {
                     None | Some("bylayer") => Some(IfccadMode::ByLayer),
                     Some("byblock") => Some(IfccadMode::ByBlock),

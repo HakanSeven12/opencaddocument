@@ -165,7 +165,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     writer.drawing.workspace_state = Some(IfccadDrawingWorkspaceState {
         current_layer_id: writer
             .layers
-            .get(&header.current_layer_name.to_ascii_lowercase())
+            .get(&name_key(&header.current_layer_name))
             .copied(),
         active_layout_id,
     });
@@ -224,7 +224,7 @@ pub(super) fn viewport_out(writer: &mut Writer, viewport: &Viewport) -> Option<I
                 .layers
                 .iter()
                 .find(|layer| layer.handle == *handle)?;
-            writer.layers.get(&layer.name.to_ascii_lowercase()).copied()
+            writer.layers.get(&name_key(&layer.name)).copied()
         })
         .map(|layer_id| IfccadViewportLayerOverride {
             layer_id,
@@ -455,7 +455,7 @@ fn stored_ucs_out(
         .ucss
         .iter()
         .find(|ucs| !handle.is_null() && ucs.handle == handle)
-        .and_then(|ucs| writer.ucs_ids.get(&ucs.name.to_ascii_lowercase()));
+        .and_then(|ucs| writer.ucs_ids.get(&name_key(&ucs.name)));
     if let Some(id) = named {
         return Some(IfccadUcsSelection::Named(*id));
     }

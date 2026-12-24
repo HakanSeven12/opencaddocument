@@ -2,7 +2,7 @@ use super::{
     empty_preservation, error, Handle, IfccadDocument, IfccadEntity, IfccadLinePatternId, Owner,
 };
 use crate::ifccad_format::identity::Domain;
-use crate::ifccad_format::{Names, Writer, DRAWING_ID, HEADER_ID};
+use crate::ifccad_format::{name_key, Names, Writer, DRAWING_ID, HEADER_ID};
 use crate::{Document, Error};
 use acadrust::tables::{BlockRecord, Layer, LineType};
 use ifccad::{
@@ -65,13 +65,13 @@ impl<T> Default for Kept<T> {
 impl<T: Copy> Kept<T> {
     fn get(&self, handle: Handle, name: &str) -> Option<T> {
         (self.by_handle.get(&handle))
-            .or_else(|| self.by_name.get(&name.to_ascii_lowercase()))
+            .or_else(|| self.by_name.get(&name_key(name)))
             .copied()
     }
 
     fn insert(&mut self, handle: Handle, name: &str, id: T) {
         if handle.is_null() {
-            self.by_name.insert(name.to_ascii_lowercase(), id);
+            self.by_name.insert(name_key(name), id);
         } else {
             self.by_handle.insert(handle, id);
         }
@@ -177,7 +177,7 @@ impl RetainedResources {
                 .layers
                 .iter()
                 .find(|entry| entry.handle == handle)
-                .and_then(|layer| writer.layers.get(&layer.name.to_ascii_lowercase()))
+                .and_then(|layer| writer.layers.get(&name_key(&layer.name)))
                 .copied()
                 .ok_or_else(|| error("retained root layer is unavailable for export"))?;
             opaque.layer_id = Some(id);
@@ -212,7 +212,7 @@ fn exported_pattern(writer: &Writer<'_>, handle: Handle) -> Option<IfccadLinePat
         .line_types
         .iter()
         .find(|entry| entry.handle == handle)
-        .and_then(|pattern| writer.line_patterns.get(&pattern.name.to_ascii_lowercase()))
+        .and_then(|pattern| writer.line_patterns.get(&name_key(&pattern.name)))
         .copied()
 }
 
@@ -780,21 +780,19 @@ impl SavedIdentities {
         let entities = writer.entity_ids.clone();
         let layers = (document.layers.iter())
             .filter_map(|layer| {
-                let id = writer.layers.get(&layer.name.to_ascii_lowercase())?;
+                let id = writer.layers.get(&name_key(&layer.name))?;
                 Some((layer.handle, layer.name.as_str(), *id))
             })
             .collect();
         let blocks = (document.block_records.iter())
             .filter_map(|record| {
-                let id = (*writer.blocks.get(&record.name.to_ascii_lowercase())?)?;
+                let id = (*writer.blocks.get(&name_key(&record.name))?)?;
                 Some((record.handle, record.name.as_str(), id))
             })
             .collect();
         let patterns = (document.line_types.iter())
             .filter_map(|pattern| {
-                let id = writer
-                    .line_patterns
-                    .get(&pattern.name.to_ascii_lowercase())?;
+                let id = writer.line_patterns.get(&name_key(&pattern.name))?;
                 Some((pattern.handle, pattern.name.as_str(), *id))
             })
             .collect();

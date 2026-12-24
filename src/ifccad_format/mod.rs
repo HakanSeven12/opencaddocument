@@ -702,7 +702,7 @@ impl Ifccad {
         for may_be_picture in [false, true] {
             let pictures = writer.pictures();
             for record in document.block_records.iter() {
-                let name = record.name.to_ascii_lowercase();
+                let name = name_key(&record.name);
                 let is_picture = name.starts_with("*d") || name.starts_with("*t");
                 if is_picture == may_be_picture && !pictures.contains(&name) {
                     writer.block(&record.name)?;
@@ -765,6 +765,15 @@ impl Ifccad {
             context.remember_export(saved);
         }
         Ok(outcome)
+    }
+}
+
+/// A name in the drawing as a key. CAD takes names that differ in the case of
+/// a letter for the same one, an `Ä` as much as an `A`.
+fn name_key(name: &str) -> String {
+    match name.is_ascii() {
+        true => name.to_ascii_lowercase(),
+        false => acadrust::tables::normalize_name(name).to_ascii_lowercase(),
     }
 }
 
@@ -1490,7 +1499,7 @@ impl Writer<'_> {
                 common.owner_handle == model,
             )?;
         }
-        let layer_id = match self.layers.get(&common.layer.to_ascii_lowercase()) {
+        let layer_id = match self.layers.get(&name_key(&common.layer)) {
             Some(id) => *id,
             None if common.layer.is_empty() => self.layers.get("0").copied().unwrap_or(0),
             // A name without a layer means a layer as every new one is.
@@ -1523,7 +1532,7 @@ impl Writer<'_> {
 
     /// The id of block `name`, converting its definition the first time.
     fn block(&mut self, name: &str) -> Result<Option<u64>, Error> {
-        let key = name.to_ascii_lowercase();
+        let key = name_key(name);
         if let Some(id) = self.blocks.get(&key) {
             return Ok(*id);
         }
@@ -1756,7 +1765,7 @@ impl Writer<'_> {
                     .map(|v| IfccadEntityKind::AttributeDefinition(Box::new(v))))
             }
             EntityType::Text(text) => {
-                let Some(&style_id) = self.styles.get(&text.style.to_ascii_lowercase()) else {
+                let Some(&style_id) = self.styles.get(&name_key(&text.style)) else {
                     return Ok(None);
                 };
                 let content = text::text_runs(&text.value);
@@ -1777,17 +1786,23 @@ impl Writer<'_> {
                         if length <= 0.0 {
                             return Ok(None);
                         }
-                        let layout = match text.horizontal_alignment {
-                            H::Aligned => TextLayout::Aligned {
-                                length,
-                                width_factor: text.width_factor,
-                            },
-                            _ => TextLayout::Fit {
-                                length,
-                                height: text.height,
-                            },
+                        let (layout, is_sized) = match text.horizontal_alignment {
+                            H::Aligned => {
+                                let width_factor = text.width_factor;
+                                let layout = TextLayout::Aligned {
+                                    length,
+                                    width_factor,
+                                };
+                                (layout, text.height != 1.0)
+                            }
+                            _ => {
+                                let height = text.height;
+                                (TextLayout::Fit { length, height }, text.width_factor != 1.0)
+                            }
                         };
-                        (self.losses).note("the size that a text between two points came to");
+                        if is_sized {
+                            (self.losses).note("the size that a text between two points came to");
+                        }
                         (start, 0.0, dy.atan2(dx), layout)
                     }
                     H::Middle => (
@@ -2301,7 +2316,7 @@ fn appearance_out(
             }
         },
     };
-    let line_pattern = match common.linetype.to_ascii_lowercase().as_str() {
+    let line_pattern = match name_key(&common.linetype).as_str() {
         "" | "bylayer" => IfccadMode::ByLayer,
         "byblock" => IfccadMode::ByBlock,
         name => match line_patterns.get(name) {

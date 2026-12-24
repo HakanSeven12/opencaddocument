@@ -376,17 +376,17 @@ fn inverse<'a>(document: &'a Document, drawing: &IfccadDocument, names: &Names) 
     w.layers = names
         .layers
         .iter()
-        .map(|(id, n)| (n.to_ascii_lowercase(), *id))
+        .map(|(id, n)| (name_key(n), *id))
         .collect();
     w.line_patterns = names
         .line_patterns
         .iter()
-        .map(|(id, n)| (n.to_ascii_lowercase(), *id))
+        .map(|(id, n)| (name_key(n), *id))
         .collect();
     w.styles = names
         .styles
         .iter()
-        .map(|(id, n)| (n.to_ascii_lowercase(), *id))
+        .map(|(id, n)| (name_key(n), *id))
         .collect();
     w.style_handles = names
         .style_handles
@@ -397,7 +397,7 @@ fn inverse<'a>(document: &'a Document, drawing: &IfccadDocument, names: &Names) 
     w.blocks = names
         .blocks
         .iter()
-        .map(|(id, n)| (n.to_ascii_lowercase(), Some(*id)))
+        .map(|(id, n)| (name_key(n), Some(*id)))
         .collect();
     w
 }
@@ -830,11 +830,11 @@ pub(super) fn capture_table(
         }
         return Ok(None);
     };
-    (w.picture_blocks).insert(record.name.to_ascii_lowercase(), handle);
+    (w.picture_blocks).insert(name_key(&record.name), handle);
     let mut staged = stage(w);
     staged.table_picture = true;
     let mut numerics = PictureNumerics::default();
-    let mut active = BTreeSet::from([record.name.to_ascii_lowercase()]);
+    let mut active = BTreeSet::from([name_key(&record.name)]);
     let mut done = BTreeSet::new();
     let local = IfccadPlacement {
         origin: [0.0; 3],
@@ -1080,7 +1080,7 @@ fn numeric_tree(
     active: &mut BTreeSet<String>,
     done: &mut BTreeSet<String>,
 ) -> Prepared<()> {
-    let key = name.to_ascii_lowercase();
+    let key = name_key(name);
     if done.contains(&key) {
         return Ok(());
     }
@@ -1126,7 +1126,7 @@ fn numeric_tree(
             if !document
                 .layers
                 .iter()
-                .any(|l| l.handle == handle && l.name.eq_ignore_ascii_case(&common.layer))
+                .any(|l| l.handle == handle && name_key(&l.name) == name_key(&common.layer))
             {
                 return Err(invalid("unresolved or conflicting picture layer handle"));
             }
@@ -1239,7 +1239,7 @@ fn cad_part(
     let common = entity.common();
     let layer = *w
         .layers
-        .get(&common.layer.to_ascii_lowercase())
+        .get(&name_key(&common.layer))
         .ok_or_else(|| invalid("missing CAD picture layer"))?;
     let appearance = appearance_out(common, &w.line_patterns, &mut w.losses);
     let lookup = names(w);
@@ -1369,7 +1369,7 @@ fn cad_block(
     path: &str,
     numerics: &mut PictureNumerics,
 ) -> Prepared<()> {
-    let key = name.to_ascii_lowercase();
+    let key = name_key(name);
     if done.contains(&key) {
         return Ok(());
     }
@@ -1414,10 +1414,11 @@ pub(super) fn capture(
     scale: Option<ifccad::IfccadAnnotationScaleId>,
 ) -> Result<Option<IfccadDimensionGraphics>, Error> {
     let base = dimension.base();
-    if base.block_name.is_empty() {
+    // One that names no block of the drawing has no picture yet.
+    if (w.document.block_records.get(&base.block_name)).is_none() {
         return Ok(None);
     }
-    (w.picture_blocks).insert(base.block_name.to_ascii_lowercase(), base.common.handle);
+    (w.picture_blocks).insert(name_key(&base.block_name), base.common.handle);
     let mut staged = stage(w);
     let mut numerics = PictureNumerics::default();
     let mut prepare = || -> Prepared<Vec<Part>> {
@@ -1447,7 +1448,7 @@ pub(super) fn capture(
             .cloned()
             .collect();
         let mut parts = Vec::new();
-        let mut active = BTreeSet::from([base.block_name.to_ascii_lowercase()]);
+        let mut active = BTreeSet::from([name_key(&base.block_name)]);
         let mut done = BTreeSet::new();
         numeric_tree(
             staged.document,

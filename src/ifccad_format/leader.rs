@@ -174,7 +174,7 @@ pub(super) fn style_out(
     super::dimension::write_style(writer, name)?;
     let (id, base) = writer
         .dim_styles
-        .get(&name.to_ascii_lowercase())
+        .get(&name_key(name))
         .cloned()
         .ok_or_else(|| {
             annotation::invalid(&format!("leader/FCF missing dimension style {name}"))
