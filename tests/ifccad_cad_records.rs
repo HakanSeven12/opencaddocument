@@ -1179,6 +1179,8 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
     let empty = document.ensure_extension_dictionary(layer);
 
     let mut drawing = save(&open(&save(&document)));
+    let declared = |schema: &serde_json::Value| schema["value"]["dataType"].is_string();
+    assert!(drawing.ifcx.schemas.values().all(declared));
     let opened = open(&drawing);
     assert_eq!(opened.extension_dictionary_handle(layer), Some(empty));
     for handle in &kept {

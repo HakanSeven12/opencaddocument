@@ -86,7 +86,7 @@ fn forms(
         let beside = nodes.get(&path).map(|node| &node.attributes);
         let beside = beside.map(|own| (own.get(VALUES), own.get(INSTEAD_OF)));
         Some(Form {
-            digest: digest(&(style, beside.unwrap_or_default()))?,
+            digest: digest((style, beside.unwrap_or_default()))?,
             handle: *handle?,
             kind,
             path,
@@ -217,8 +217,8 @@ pub(super) fn export(writer: &mut Writer, inexact: &BTreeSet<Handle>) -> Result<
             node.attributes.insert(EXACT.to_owned(), value);
         }
     }
-    let schemas = &mut writer.drawing.ifcx.schemas;
-    schemas.insert(EXACT.to_owned(), dwg::exact_schema());
+    let schema = super::schema(EXACT).map(|schema| (EXACT.to_owned(), schema));
+    writer.drawing.ifcx.schemas.extend(schema);
     Ok(())
 }
 
