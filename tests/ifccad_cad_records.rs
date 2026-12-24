@@ -1261,3 +1261,20 @@ fn styles_of_shape_files_have_no_name_and_all_stay() {
     assert_eq!(table.modern_unknown_byte, 1);
     assert_eq!(table.data_row_style.text_style_handle, Some(legend_style));
 }
+
+#[test]
+fn a_text_with_the_word_info_is_no_number_that_is_missing() {
+    let mut document = Document::new();
+    let mut text = Text::with_value("Zie: info, NaN en (area, information)", Vector3::ZERO);
+    text.height = 0.0;
+    document.add_entity(EntityType::Text(text)).unwrap();
+    let saved = Ifccad.export_ifccad(&document).unwrap();
+    assert_eq!(saved.cad_records.len(), 1);
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+
+    let mut point = Text::with_value("A number", Vector3::new(f64::NAN, 0.0, 0.0));
+    point.height = 0.0;
+    document.add_entity(EntityType::Text(point)).unwrap();
+    let saved = Ifccad.export_ifccad(&document).unwrap();
+    assert_eq!(saved.losses.len(), 1, "{:?}", saved.losses);
+}

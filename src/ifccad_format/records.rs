@@ -1278,12 +1278,18 @@ fn kind_of(document: &Document, handle: Handle) -> String {
     }
 }
 
-/// Whether a value of `entity` is infinite or undefined: DXF has no word for it.
+/// Whether a number of `entity` is infinite or undefined: DXF has no word for
+/// it. Its texts may say what they like.
 fn has_no_number(entity: &EntityType) -> bool {
     let values = format!("{entity:?}");
-    [": ", "[", ", "].iter().any(|before| {
-        (["NaN", "inf", "-inf"].iter()).any(|value| values.contains(&format!("{before}{value}")))
-    })
+    let (mut in_text, mut escaped) = (false, false);
+    let outside_texts = |c: char| {
+        let is_quote = c == '"' && !std::mem::take(&mut escaped);
+        escaped = in_text && c == '\\' && !escaped;
+        in_text ^= is_quote;
+        is_quote || in_text || !(c.is_alphanumeric() || "_-.".contains(c))
+    };
+    (values.split(outside_texts)).any(|word| ["NaN", "inf", "-inf"].contains(&word))
 }
 
 fn converted_paths(writer: &Writer, prefix: &str) -> Vec<(Handle, String)> {
