@@ -667,6 +667,15 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         if let Some(common) = common {
             export.properties(path, common);
             export.reactors(path, &common.reactors, &[]);
+            let is_drawn_in_ifccad = matches!(
+                entity,
+                Some(EntityType::Leader(_) | EntityType::MultiLeader(_) | EntityType::Tolerance(_))
+            );
+            if let Some(commands) = (common.graphic_data.as_ref())
+                .filter(|commands| !commands.is_empty() && !is_drawn_in_ifccad)
+            {
+                export.set(path, PICTURE, json!(hex(commands)));
+            }
         }
         match entity {
             Some(EntityType::Face3D(face)) => {
@@ -1056,14 +1065,10 @@ pub(super) fn picture_block(
     names.blocks.get(&block.as_str()?.parse().ok()?).cloned()
 }
 
-/// The drawing commands of entity `id`, where IFCCAD does not draw it.
-pub(super) fn picture_commands(drawing: &IfccadDocument, id: u64) -> Option<Vec<u8>> {
-    bytes(
-        entity_node(drawing, id)?
-            .attributes
-            .get(PICTURE)?
-            .as_str()?,
-    )
+/// Whether saved drawing commands hold any: they begin with their size and
+/// their number, and many a program saves nothing more.
+pub(super) fn draws(commands: &[u8]) -> bool {
+    !matches!(commands, [] | [_, _, _, _, 0, 0, 0, 0])
 }
 
 /// Keep what the entities in `writer.partial` say that the finished drawing
@@ -2476,6 +2481,15 @@ impl<'a> Import<'a> {
                 self.losses.note("malformed entity properties");
             }
         }
+        if let Some(commands) = node.attributes.get(PICTURE) {
+            let commands = commands.as_str().and_then(bytes);
+            if commands.is_none() {
+                self.losses.note("malformed drawing commands of an entity");
+            }
+            if let Some(common) = self.common_mut(document, handle) {
+                common.graphic_data = commands;
+            }
+        }
         if let Some(lines) = node.attributes.get(SOURCES) {
             if add_sources(document, handle, lines).is_none() {
                 self.losses.note("malformed boundary sources of a hatch");
@@ -2757,9 +2771,6 @@ impl<'a> Import<'a> {
                 self.losses.note("an entity kept as DXF");
                 continue;
             };
-            if let Some(commands) = self.nodes[path].attributes.get(PICTURE) {
-                entity.common_mut().graphic_data = commands.as_str().and_then(bytes);
-            }
             for name in [BODY, SHAPE] {
                 if let Some(value) = self.nodes[path].attributes.get(name) {
                     if dwg::read_beside_dxf(value, &mut entity).is_none() {

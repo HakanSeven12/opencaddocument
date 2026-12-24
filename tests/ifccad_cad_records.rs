@@ -22,7 +22,10 @@ use opencaddocument::objects::{
 };
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
-use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
+use opencaddocument::{
+    CheckedProxyGraphicRecord, CheckedProxyGraphics, Color, Document, Dwg, Format, Handle, Ifccad,
+    LineWeight, ProxyGraphicCommand, Vector2, Vector3,
+};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1201,6 +1204,59 @@ fn a_field_in_a_text_stays_a_field() {
     ));
 }
 
+/// The drawing commands a program saves when it has none to save.
+const EMPTY_PICTURE: [u8; 8] = [8, 0, 0, 0, 0, 0, 0, 0];
+
+fn picture() -> Vec<u8> {
+    let line = vec![Vector3::ZERO, Vector3::UNIT_X];
+    let command = CheckedProxyGraphicRecord::Command(ProxyGraphicCommand::Polyline(line));
+    let picture = CheckedProxyGraphics {
+        records: vec![command],
+    };
+    picture.encode_checked().unwrap()
+}
+
+#[test]
+fn drawing_commands_come_back_and_only_real_ones_make_a_record() {
+    let mut document = Document::new();
+    let mut block = BlockRecord::new("PUT");
+    block.handle = document.allocate_handle();
+    document.block_records.add(block).unwrap();
+    let mut insert = Insert::new("PUT", Vector3::ZERO);
+    let mut attribute = AttributeEntity::simple("NR", "P-12");
+    attribute.common.handle = document.allocate_handle();
+    attribute.common.graphic_data = Some(picture());
+    insert.attributes.push(attribute);
+    let mut kinds = [
+        line(0.0),
+        EntityType::Circle(Circle::new()),
+        EntityType::Insert(insert),
+        line(1.0),
+    ];
+    for entity in &mut kinds[..3] {
+        entity.common_mut().graphic_data = Some(EMPTY_PICTURE.to_vec());
+    }
+    kinds[3].common_mut().graphic_data = Some(picture());
+    let handles = kinds.map(|entity| document.add_entity(entity).unwrap());
+
+    let exported = Ifccad.export_ifccad(&document).unwrap();
+    let opened = open(&save(&open(&save(&document))));
+
+    let records: Vec<_> = (exported.cad_records.iter())
+        .map(|record| record.handle)
+        .collect();
+    assert_eq!(records, [handles[3]]);
+    for handle in handles {
+        let (before, after) = (document.get_entity(handle), opened.get_entity(handle));
+        let (before, after) = (before.unwrap(), after.unwrap());
+        assert_eq!(after.common().graphic_data, before.common().graphic_data);
+        if let EntityType::Insert(insert) = after {
+            let found = &insert.attributes[0].common.graphic_data;
+            assert_eq!(*found, Some(picture()));
+        }
+    }
+}
+
 /// A face, or one that IFCCAD has no kind for: with drawing commands of its own.
 fn face(document: &mut Document, hidden_edges: u8, is_native: bool) -> Handle {
     let corner = |x, y| Vector3::new(x, y, 0.0);
@@ -1211,7 +1267,7 @@ fn face(document: &mut Document, hidden_edges: u8, is_native: bool) -> Handle {
         corner(0.0, 4.0),
     )
     .with_invisible_edges(InvisibleEdgeFlags::from_bits(hidden_edges));
-    face.common.graphic_data = (!is_native).then(|| vec![8, 0, 0, 0, 0, 0, 0, 0]);
+    face.common.graphic_data = (!is_native).then(picture);
     document.add_entity(EntityType::Face3D(face)).unwrap()
 }
 

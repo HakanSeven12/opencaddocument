@@ -1119,8 +1119,6 @@ fn add_in(
                 kind_name(&entity.kind)
             )),
         }
-    } else if let Some(commands) = records::picture_commands(drawing, entity.id) {
-        converted.common_mut().graphic_data = Some(commands);
     }
     let cad_color = converted.common().color;
     let handle = document.add_entity(converted)?;
@@ -1383,7 +1381,7 @@ impl Writer<'_> {
             entity,
             EntityType::Leader(_) | EntityType::MultiLeader(_) | EntityType::Tolerance(_)
         ) {
-            if (entity.common().graphic_data.as_ref()).is_some_and(|data| !data.is_empty()) {
+            if (entity.common().graphic_data.as_ref()).is_some_and(|data| records::draws(data)) {
                 return Err("drawing commands of its own".into());
             }
             return self.entity_value(entity);
