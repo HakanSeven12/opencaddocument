@@ -342,7 +342,8 @@ fn a_face_is_a_mesh_of_one_face_and_comes_back_as_it_was() {
         .into_iter()
         .enumerate()
     {
-        for hidden in 0..16 {
+        // The last has a flag that means nothing in CAD.
+        for hidden in 0..=16 {
             let hidden = InvisibleEdgeFlags::from_bits(hidden);
             let mut face = Face3D::new(a, b, c, d).with_invisible_edges(hidden);
             face.common.layer = ["Maaiveld", "Talud"][index % 2].into();
@@ -361,7 +362,8 @@ fn a_face_is_a_mesh_of_one_face_and_comes_back_as_it_was() {
             panic!("the face {face:?}");
         };
         assert_eq!(corners(found), corners(face));
-        assert_eq!(found.invisible_edges, face.invisible_edges, "{face:?}");
+        let edges = InvisibleEdgeFlags::from_bits(face.invisible_edges.bits() & 0b1111);
+        assert_eq!(found.invisible_edges, edges, "{face:?}");
         assert_eq!(found.common.layer, face.common.layer);
         assert_eq!(found.common.color, face.common.color);
     }

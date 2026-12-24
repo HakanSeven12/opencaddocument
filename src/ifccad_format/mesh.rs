@@ -146,11 +146,6 @@ fn closes_early(vertices: &[[f64; 3]]) -> bool {
     matches!(vertices, [_, _, third, fourth] if third.map(f64::to_bits) == fourth.map(f64::to_bits))
 }
 
-/// Whether the face has flags CAD gives no meaning.
-pub(super) fn has_unknown_flags(face: &Face3D) -> bool {
-    face.invisible_edges.bits() >> 4 != 0
-}
-
 /// Whether the mesh would open as a 3D face if nothing said it is a mesh.
 pub(super) fn reads_as_face(mesh: &Mesh) -> bool {
     mesh.faces.len() == 1

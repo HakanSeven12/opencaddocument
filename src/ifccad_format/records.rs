@@ -673,9 +673,6 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
                 if let Some((_, hidden)) = mesh::face_out(face).filter(|(_, h)| !h.is_empty()) {
                     export.set(path, HIDDEN_EDGES, json!(hidden));
                 }
-                if mesh::has_unknown_flags(face) {
-                    export.lose("edge flags of a 3DFACE that CAD does not define");
-                }
             }
             Some(EntityType::Mesh(mesh)) if mesh::reads_as_face(mesh) => {
                 export.set(path, TYPE, json!(MESH));
