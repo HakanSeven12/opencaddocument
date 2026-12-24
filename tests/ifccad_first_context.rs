@@ -113,6 +113,30 @@ fn an_imported_drawing_can_get_a_fingerprint() {
     assert_eq!(saved.drawing_id, drawing.drawing_id);
 }
 
+/// Saving again what nobody changed takes no new numbers.
+#[test]
+fn an_unchanged_drawing_gives_the_same_file() {
+    let mut document = Document::new();
+    let points = |y: f64| [Vector3::new(0.0, y, 0.0), Vector3::new(5.0, y, 0.0)];
+    let mline = |y| EntityType::MLine(MLine::from_points(&points(y)));
+    document.add_entity(mline(3.0)).unwrap();
+    document
+        .add_entity_to_layout(mline(4.0), "Layout1")
+        .unwrap();
+    let mut context = IfccadRoundtripContext::for_document(&document).unwrap();
+    let save = |document: &Document, context: &mut IfccadRoundtripContext| {
+        let saved = Ifccad.export_ifccad_preserving(document, context);
+        saved.unwrap().drawing
+    };
+    let first = save(&document, &mut context);
+    assert!(text(save(&document, &mut context)) == text(first.clone()));
+
+    let (opened, mut context) = Ifccad.import_ifccad_preserving(&first).unwrap();
+    let again = save(&opened.document, &mut context);
+    assert_eq!(again.id_counters, first.id_counters);
+    assert!(text(save(&opened.document, &mut context)) == text(again));
+}
+
 /// `OCD_DRAWINGS=a.dwg:b.dwg cargo test … -- --ignored`
 #[test]
 #[ignore = "reads drawings of your own"]

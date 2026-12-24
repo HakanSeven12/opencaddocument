@@ -31,7 +31,9 @@ pub struct IfccadRoundtripContext {
     identities: crate::ifccad_format::identity::Identities,
     counters: IfccadIdCounters,
     blocked: Vec<BlockedRoot>,
+    /// The packages that still hold a blocked root, as they were read.
     packages: BTreeMap<IfccadPreservationRecordId, IfccadPreservationRecord>,
+    current_packages: Packages,
     entities: HashMap<Handle, u64>,
     layers: HashMap<Handle, u64>,
     layouts: HashMap<Handle, u64>,
@@ -40,6 +42,9 @@ pub struct IfccadRoundtripContext {
     model_id: u64,
     roots: HashMap<Handle, (IfccadPreservationRecordId, Vec<IfccadPreservationBinding>)>,
 }
+
+/// The package an owner keeps its roots in: its id and its name.
+pub(in crate::ifccad_format) type Packages = HashMap<Owner, (IfccadPreservationRecordId, String)>;
 
 #[derive(Clone, Debug)]
 struct BlockedRoot {
@@ -204,6 +209,7 @@ impl IfccadRoundtripContext {
             counters: drawing.id_counters,
             blocked: Vec::new(),
             packages: BTreeMap::new(),
+            current_packages: HashMap::new(),
             entities: HashMap::new(),
             roots: HashMap::new(),
             layers: HashMap::new(),
@@ -501,6 +507,23 @@ impl IfccadRoundtripContext {
         self.patterns.get(&handle).copied()
     }
 
+    pub(super) fn remember_package(
+        &mut self,
+        owner: Owner,
+        id: IfccadPreservationRecordId,
+        namespace: &str,
+    ) {
+        self.current_packages
+            .insert(owner, (id, namespace.to_owned()));
+    }
+
+    /// The package of an earlier save, unless it stays as it is for a root
+    /// that could not be drawn.
+    pub(super) fn package(&self, owner: Owner) -> Option<(IfccadPreservationRecordId, String)> {
+        let package = self.current_packages.get(&owner)?;
+        (!self.packages.contains_key(&package.0)).then(|| package.clone())
+    }
+
     pub(super) fn package_namespace(&self, id: IfccadPreservationRecordId) -> String {
         let base = format!("selection-{}", id.0);
         let used = |name: &str| {
@@ -601,6 +624,7 @@ impl IfccadRoundtripContext {
         self.blocks.extend(saved.blocks);
         self.patterns.extend(saved.patterns);
         self.roots.extend(saved.roots);
+        self.current_packages.extend(saved.packages);
     }
 
     pub(in crate::ifccad_format) fn emit(&self, writer: &mut Writer<'_>) -> Result<(), Error> {
@@ -695,6 +719,7 @@ pub(in crate::ifccad_format) struct SavedIdentities {
     blocks: HashMap<Handle, u64>,
     patterns: HashMap<Handle, IfccadLinePatternId>,
     roots: HashMap<Handle, (IfccadPreservationRecordId, Vec<IfccadPreservationBinding>)>,
+    packages: Packages,
 }
 
 impl SavedIdentities {
@@ -779,6 +804,7 @@ impl SavedIdentities {
             blocks: writer.block_ids.clone(),
             patterns,
             roots,
+            packages: writer.packages.clone(),
         }
     }
 }

@@ -358,6 +358,8 @@ fn context<'a>(document: &'a Document, drawing: &IfccadDocument) -> Writer<'a> {
         hatch_sources_kept: Vec::new(),
         #[cfg(feature = "mline-pilot")]
         uncaptured: HashMap::new(),
+        #[cfg(feature = "mline-pilot")]
+        packages: HashMap::new(),
         viewport_clips: HashMap::new(),
         picture_blocks: HashMap::new(),
         pictures_kept: Vec::new(),

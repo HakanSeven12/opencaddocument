@@ -6,7 +6,7 @@ use crate::selection_storage;
 
 mod retention;
 pub use retention::IfccadRoundtripContext;
-pub(super) use retention::SavedIdentities;
+pub(super) use retention::{Packages, SavedIdentities};
 use retention::{Placement, RetainedResources};
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ fn preserved_common(payload: &SelectionPayload) -> Option<&EntityCommon> {
 }
 const ROOT_LINETYPE: &str = "root-linetype";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Owner<T = Handle> {
     Model,
     Paper(T),
@@ -74,14 +74,21 @@ pub(super) fn capture_group(
     if roots.is_empty() {
         return Ok(HashMap::new());
     }
-    let backing = writer
-        .drawing
-        .id_counters
-        .allocate_preservation_record_id()?;
-    let namespace = writer.roundtrip.map_or_else(
-        || format!("selection-{}", backing.0),
-        |context| context.package_namespace(backing),
-    );
+    let kept = writer.roundtrip.and_then(|context| context.package(owner));
+    let (backing, namespace) = match kept {
+        Some(package) => package,
+        None => {
+            let backing = writer
+                .drawing
+                .id_counters
+                .allocate_preservation_record_id()?;
+            let namespace = writer.roundtrip.map_or_else(
+                || format!("selection-{}", backing.0),
+                |context| context.package_namespace(backing),
+            );
+            (backing, namespace)
+        }
+    };
     let document = writer.document;
     let request_for = |roots: &[&EntityType]| -> Result<CaptureRequest, Error> {
         let mut request = CaptureRequest::new(
@@ -265,6 +272,7 @@ pub(super) fn capture_group(
             }),
         );
     }
+    writer.packages.insert(owner, (backing, namespace.clone()));
     let preservation = writer
         .drawing
         .preservation
@@ -560,6 +568,7 @@ pub(super) fn restore(
                 blocked.push((opaque, record, pattern, reason, owner, following));
             } else if let Some(context) = context.as_deref_mut() {
                 context.remember_preserved(handles[&opaque.id], record);
+                context.remember_package(owner, id, selections[&id].namespace());
             }
         }
     }

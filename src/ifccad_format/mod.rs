@@ -630,6 +630,8 @@ impl Ifccad {
             hatch_sources_kept: Vec::new(),
             #[cfg(feature = "mline-pilot")]
             uncaptured: HashMap::new(),
+            #[cfg(feature = "mline-pilot")]
+            packages: HashMap::new(),
             viewport_clips: HashMap::new(),
             picture_blocks: HashMap::new(),
             pictures_kept: Vec::new(),
@@ -1187,6 +1189,8 @@ struct Writer<'a> {
     /// Why an entity to be preserved is converted on its own instead.
     #[cfg(feature = "mline-pilot")]
     uncaptured: HashMap<Handle, String>,
+    #[cfg(feature = "mline-pilot")]
+    packages: selection_preservation::Packages,
     /// Clip boundary of each clipped viewport, by viewport handle.
     viewport_clips: HashMap<Handle, Handle>,
     /// The entity each picture block belongs to, by lower-case block name.
