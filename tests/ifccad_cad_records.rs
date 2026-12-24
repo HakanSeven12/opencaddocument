@@ -1160,7 +1160,8 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
     for (handle, object) in &mut document.objects {
         match object {
             ObjectType::TableStyle(style) => {
-                style.modern_unknown_byte = 1;
+                style.data_row_style.fill_enabled = true;
+                style.data_row_style.fill_color = Color::None;
             }
             ObjectType::MultiLeaderStyle(style) => style.line_type_handle = None,
             ObjectType::Material(material) => material.diffuse_map.projection = 1,
@@ -1168,6 +1169,21 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
         }
         kept.push(*handle);
     }
+    // IFCCAD refuses a style with text of no height.
+    let refused = (document.objects.values()).find_map(|object| match object {
+        ObjectType::TableStyle(style) => Some(style.clone()),
+        _ => None,
+    });
+    let mut refused = refused.unwrap();
+    refused.handle = document.allocate_handle();
+    refused.name = "NO HEIGHT".to_owned();
+    refused.data_row_style.text_height = 0.0;
+    let styles = document.ensure_subdictionary("ACAD_TABLESTYLE");
+    if let Some(ObjectType::Dictionary(styles)) = document.objects.get_mut(&styles) {
+        styles.insert(&refused.name, refused.handle);
+    }
+    kept.push(refused.handle);
+    (document.objects).insert(refused.handle, ObjectType::TableStyle(refused));
     let style = document.dim_styles.iter_mut().next().unwrap();
     (style.dimmzf, style.dimaltmzf, style.dimtfillclr) = (12.0, 1.5, 256);
     let settings = |document: &Document| {

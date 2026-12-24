@@ -7,10 +7,18 @@
 use super::stored::digest;
 use super::*;
 use acadrust::classes::DxfClass;
+use acadrust::objects::TableStyle;
 use acadrust::DxfVersion;
 
-/// The kinds that stand in the file as a DXF record.
-const RECORDS: [&str; 3] = ["MATERIAL", "SUN", "VISUALSTYLE"];
+/// The kinds that can stand in the file as a DXF record: styles only when
+/// IFCCAD refuses them.
+const RECORDS: [&str; 5] = [
+    "MATERIAL",
+    "MLEADERSTYLE",
+    "SUN",
+    "TABLESTYLE",
+    "VISUALSTYLE",
+];
 
 /// The class table the records here count in, from number 500 on. It belongs
 /// to the format: another order makes the files written before unreadable.
@@ -54,12 +62,18 @@ fn apart(drawing: &Document) -> Document {
 }
 
 /// The version whose record holds all of `object`. A visual style up to 2007
-/// has its properties in another form: 24 of them, in a fixed order.
+/// has its properties in another form: 24 of them, in a fixed order. A table
+/// style of that time has rows only, and a later record would make up cells.
 fn version(object: &ObjectType) -> DxfVersion {
     match object {
+        ObjectType::TableStyle(style) if has_rows_only(style) => DxfVersion::AC1021,
         ObjectType::VisualStyle(style) if style.properties.len() == 24 => DxfVersion::AC1021,
         _ => DxfVersion::AC1032,
     }
+}
+
+fn has_rows_only(style: &TableStyle) -> bool {
+    style.modern_style.is_none() && style.modern_overrides.is_empty()
 }
 
 /// The handle of an object there, out of the way of the document's own.

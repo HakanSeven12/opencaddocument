@@ -2165,6 +2165,8 @@ pub(super) fn import(
         (import.losses).note(format!("what only CAD knew of an edited {edited}"));
     }
     dxf::amend(document, &residues)?;
+    // The record of a style does not say its name.
+    document.resolve_table_style_names();
     exact::import(drawing, document, placed, import.losses)?;
     for handle in residues.keys() {
         if let Some(dictionary) = document.extension_dictionary_handle(*handle) {
