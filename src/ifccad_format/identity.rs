@@ -136,6 +136,13 @@ impl Identities {
     pub(super) fn new_document(&self, drawing: &IfccadDocument) -> Document {
         let mut document = Document::new();
         document.header.handle_seed = self.first_free;
+        let applications: Vec<String> = (document.app_ids.iter())
+            .map(|application| application.name.clone())
+            .filter(|name| self.lacks(&format!("APPID/{name}")))
+            .collect();
+        for name in applications {
+            document.app_ids.remove(&name);
+        }
         let sheet = layout::layout_handle(&document, document.header.paper_space_block_handle);
         let first = drawing
             .paper_layouts

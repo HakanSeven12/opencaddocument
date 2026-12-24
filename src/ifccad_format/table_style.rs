@@ -198,9 +198,7 @@ pub(super) fn import_styles(
             );
         }
         let handle = style.handle;
-        if let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&dictionary) {
-            entries.insert(settings.name.clone(), handle);
-        }
+        annotation::enter(document, dictionary, &settings.name, handle);
         document
             .objects
             .insert(handle, ObjectType::TableStyle(Box::new(style)));

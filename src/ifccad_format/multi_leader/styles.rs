@@ -220,9 +220,7 @@ pub(in crate::ifccad_format) fn import(
         document
             .objects
             .insert(handle, ObjectType::MultiLeaderStyle(Box::new(style)));
-        if let Some(ObjectType::Dictionary(d)) = document.objects.get_mut(&dictionary) {
-            d.insert(&source.name, handle);
-        }
+        annotation::enter(document, dictionary, &source.name, handle);
         names.multi_leader_styles.insert(source.id, handle);
     }
     Ok(())

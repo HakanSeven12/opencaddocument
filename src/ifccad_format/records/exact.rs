@@ -161,6 +161,17 @@ fn take_place(object: &mut ObjectType, own: &ObjectType) {
             keep!(new, own: handle, owner_handle, name, annotative, modern_cell_style_handle,
                 data_row_style.text_style_name, header_row_style.text_style_name,
                 title_row_style.text_style_name);
+            // A cell without a fill has no colour for it in the record. The
+            // DXF form of the rows has.
+            for (new, own) in [
+                (&mut new.data_row_style, &own.data_row_style),
+                (&mut new.header_row_style, &own.header_row_style),
+                (&mut new.title_row_style, &own.title_row_style),
+            ] {
+                if !new.fill_enabled && !own.fill_enabled {
+                    new.fill_color = own.fill_color;
+                }
+            }
         }
         (ObjectType::MultiLeaderStyle(new), ObjectType::MultiLeaderStyle(own)) => {
             keep!(new, own: handle, owner_handle, name);

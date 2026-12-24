@@ -99,6 +99,19 @@ pub(super) fn child_dictionary(document: &mut Document, owner: Handle, key: &str
     parent.insert(key, handle);
     handle
 }
+
+/// Name `handle` in a dictionary, spelled as in `name`. A new document has a
+/// "Standard" where the drawing may say "STANDARD".
+pub(super) fn enter(document: &mut Document, dictionary: Handle, name: &str, handle: Handle) {
+    if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&dictionary) {
+        dictionary.insert(name, handle);
+        let mut entries = dictionary.entries.iter_mut();
+        if let Some((key, _)) = entries.find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+            name.clone_into(key);
+        }
+    }
+}
+
 pub(super) fn import<P>(
     a: &IfccadAnnotation<P>,
     owner: Handle,
