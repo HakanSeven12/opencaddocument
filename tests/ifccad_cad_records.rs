@@ -11,10 +11,10 @@ use opencaddocument::acadrust::fields::NewField;
 #[cfg(any(feature = "civil", feature = "toolsets"))]
 use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
-    AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary, ClipMode, Dimension,
-    DimensionAligned, EntityType, Face3D, Hatch, Insert, InvisibleEdgeFlags, Leader, Line, MText,
-    Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text,
-    TextHorizontalAlignment,
+    AttributeDefinition, AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary,
+    ClipMode, Dimension, DimensionAligned, EntityType, Face3D, Hatch, Insert, InvisibleEdgeFlags,
+    Leader, Line, MText, Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
+    Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Sun, XRecord,
@@ -1172,6 +1172,108 @@ fn a_rotated_ucs_and_a_view_saved_in_it_come_back() {
 
     assert_eq!(opened.ucss.get("Slanted"), Some(&ucs));
     assert_eq!(opened.views.get("Front garden"), Some(&view));
+}
+
+/// A window can bring a UCS of its own, and the drawing be in another one.
+#[test]
+fn a_ucs_in_use_that_the_window_does_not_bring_is_saved() {
+    for name in ["Slanted", ""] {
+        let mut document = Document::new();
+        let mut ucs = Ucs::new("Slanted");
+        ucs.handle = document.allocate_handle();
+        ucs.origin = Vector3::new(4.0, 5.0, 6.0);
+        ucs.x_axis = Vector3::UNIT_Y;
+        ucs.y_axis = -Vector3::UNIT_X;
+        let header = &mut document.header;
+        header.model_space_ucs_name = name.into();
+        header.model_space_ucs_origin = ucs.origin;
+        header.model_space_ucs_x_axis = ucs.x_axis;
+        header.model_space_ucs_y_axis = ucs.y_axis;
+        document.ucss.add(ucs.clone()).unwrap();
+        let window = |document: &Document| document.vports.iter().next().unwrap().clone();
+        assert!(window(&document).ucs_per_viewport);
+
+        let opened = open(&save(&open(&save(&document))));
+
+        let header = &opened.header;
+        assert_eq!(header.model_space_ucs_name, name);
+        assert_eq!(header.model_space_ucs_origin, ucs.origin);
+        assert_eq!(header.model_space_ucs_x_axis, ucs.x_axis);
+        let (before, after) = (window(&document), window(&opened));
+        assert_eq!(after.ucs_origin, before.ucs_origin);
+        assert_eq!(after.ucs_x_axis, before.ucs_x_axis);
+        assert!(after.ucs_per_viewport);
+    }
+}
+
+/// A DXF of another program can leave the LAYOUT objects out.
+#[test]
+fn what_is_on_a_sheet_without_a_layout_object_stays() {
+    let mut document = Document::new();
+    document
+        .objects
+        .retain(|_, object| !matches!(object, ObjectType::Layout(_)));
+    for record in document.block_records.iter_mut() {
+        record.layout = Handle::NULL;
+    }
+    let drawn = document.add_paper_space_entity(line(3.0)).unwrap();
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let sheet: Vec<_> = opened.entities_in_block("*Paper_Space").collect();
+    assert!(sheet.iter().any(|entity| entity.common().handle == drawn));
+    assert_eq!(opened.model_space_entities().count(), 0);
+}
+
+/// IFCCAD leaves the size of a text between two points to who draws it.
+#[test]
+fn a_text_between_two_points_keeps_its_size() {
+    for alignment in [
+        TextHorizontalAlignment::Aligned,
+        TextHorizontalAlignment::Fit,
+    ] {
+        let mut document = Document::new();
+        let mut text = Text::with_value("ABC", Vector3::ZERO);
+        text.horizontal_alignment = alignment;
+        text.alignment_point = Some(Vector3::new(8.0, 0.0, 0.0));
+        text.height = 2.5;
+        text.width_factor = 0.7;
+        let drawn = document.add_entity(EntityType::Text(text)).unwrap();
+
+        let opened = open(&save(&open(&save(&document))));
+
+        let (Some(EntityType::Text(before)), Some(EntityType::Text(after))) =
+            (document.get_entity(drawn), opened.get_entity(drawn))
+        else {
+            panic!("no text");
+        };
+        assert_eq!(after.height, before.height);
+        assert_eq!(after.width_factor, before.width_factor);
+    }
+}
+
+/// A CAD program asks for the attributes of a block that says it has them.
+#[test]
+fn a_block_says_that_it_has_attributes() {
+    let mut document = Document::new();
+    let mut record = BlockRecord::new("Tag");
+    record.handle = document.allocate_handle();
+    let mut definition = AttributeDefinition::new("NR".into(), "Number".into(), "1".into());
+    definition.common.owner_handle = record.handle;
+    document.block_records.add(record).unwrap();
+    let definition = EntityType::AttributeDefinition(definition);
+    document.add_entity(definition).unwrap();
+
+    let opened = open(&save(&document));
+
+    assert!(
+        opened
+            .block_records
+            .get("Tag")
+            .unwrap()
+            .flags
+            .has_attributes
+    );
 }
 
 #[test]

@@ -7,7 +7,7 @@
 
 use acadrust::entities::{Block, BlockEnd, GridFlags, Viewport, ViewportRenderMode};
 use acadrust::objects::{Layout, ObjectType};
-use acadrust::tables::VPort;
+use acadrust::tables::{BlockRecord, VPort};
 use ifccad::geometry_kernel::{CoordinateFrame3, CoordinateLengthUnit, Point2, Point3};
 use ifccad::plot_kernel::{
     validate_layout_output, LayoutMedia, LayoutOutputKind, MediaUnit, PlotArea, PlotMapping,
@@ -47,6 +47,8 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         })
         .collect();
     layouts.sort_by_key(|layout| (layout.tab_order, layout.name.clone()));
+    let bare = bare_sheets(document, &layouts);
+    layouts.extend(&bare);
     let mut tab_index = 0;
     for layout in layouts {
         if layout.block_record == model_record {
@@ -68,7 +70,9 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             .and_then(|context| context.layout_id(layout.handle));
         #[cfg(not(feature = "mline-pilot"))]
         let saved_id = None;
-        let id = match saved_id.or_else(|| writer.identities.id(Domain::Layout, layout.handle)) {
+        let is_bare = layout.handle == record.handle;
+        let own_id = || (!is_bare).then(|| writer.identities.id(Domain::Layout, layout.handle))?;
+        let id = match saved_id.or_else(own_id) {
             Some(id) => id,
             None => writer.drawing.id_counters.allocate_layout_id()?,
         };
@@ -133,13 +137,13 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         writer.model_window_handles.insert(vport.handle, window.id);
         writer.drawing.model_windows.push(window);
     }
-    if let [window] = writer.drawing.model_windows.as_slice() {
-        let id = window.id;
-        writer
-            .drawing
-            .model_view_state
-            .get_or_insert_with(IfccadModelViewState::default)
-            .active_model_window_id = Some(id);
+    if let [window] = writer.drawing.model_windows.as_mut_slice() {
+        let state =
+            (writer.drawing.model_view_state).get_or_insert_with(IfccadModelViewState::default);
+        state.active_model_window_id = Some(window.id);
+        // CAD can work in another UCS than the one the window would bring.
+        window.use_stored_ucs &=
+            (state.current_model_ucs).is_none_or(|ucs| ucs == window.stored_ucs);
     }
 
     let header = &document.header;
@@ -154,6 +158,10 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             _ => None,
         }),
     };
+    let active_layout_id = active_layout_id.or_else(|| {
+        let sheet = header.paper_space_block_handle;
+        writer.layout_ids.get(&sheet).copied()
+    });
     writer.drawing.workspace_state = Some(IfccadDrawingWorkspaceState {
         current_layer_id: writer
             .layers
@@ -162,6 +170,27 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         active_layout_id,
     });
     Ok(())
+}
+
+/// A layout for every sheet that has entities and no LAYOUT object, which a
+/// DXF of another program can leave out. The handle of its block stands in for
+/// the one it lacks.
+fn bare_sheets(document: &Document, layouts: &[&Layout]) -> Vec<Layout> {
+    let named = |name: &str| (layouts.iter()).any(|layout| layout.name.eq_ignore_ascii_case(name));
+    let names = (1..).map(|number| format!("Layout{number}"));
+    let sheets = document.block_records.iter().filter(|record| {
+        record.is_paper_space()
+            && !(layouts.iter()).any(|layout| layout.block_record == record.handle)
+            && document.entities_in_block(&record.name).next().is_some()
+    });
+    let named_sheets = sheets.zip(names.filter(|name| !named(name)));
+    let layout = |(record, name): (&BlockRecord, String)| {
+        let mut layout = Layout::new(name);
+        layout.handle = record.handle;
+        layout.block_record = record.handle;
+        layout
+    };
+    named_sheets.map(layout).collect()
 }
 
 /// The paper-space viewport that is the sheet itself (number 1).

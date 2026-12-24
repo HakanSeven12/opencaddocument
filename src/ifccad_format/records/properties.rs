@@ -28,6 +28,9 @@ const DEFAULT_FACTOR: f64 = 100.0;
 const OLD_FIT: &str = "fitR14";
 /// The colour behind the text of a dimension, for a style that fills nothing.
 const UNUSED_FILL: &str = "unusedFillColor";
+/// Whether a window goes back to the UCS it stores, where IFCCAD has to say
+/// that the UCS in use is another one.
+const OWN_UCS: &str = "ucsPerViewport";
 
 fn number(viewport: Option<u16>) -> String {
     viewport.map_or_else(|| NONE.to_owned(), |number| number.to_string())
@@ -112,6 +115,24 @@ pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Li
     })
 }
 
+/// What a window says of its UCS where IFCCAD says otherwise.
+pub(super) fn window_lines<'a>(
+    document: &'a Document,
+    drawing: &'a IfccadDocument,
+    ids: &'a HashMap<Handle, ifccad::IfccadModelWindowId>,
+) -> impl Iterator<Item = (Handle, Lines)> + 'a {
+    document.vports.iter().filter_map(|vport| {
+        let id = ids.get(&vport.handle)?;
+        let window = drawing
+            .model_windows
+            .iter()
+            .find(|window| window.id == *id)?;
+        let own = vport.ucs_per_viewport;
+        (window.use_stored_ucs != own)
+            .then(|| (vport.handle, vec![OWN_UCS.to_owned(), own.to_string()]))
+    })
+}
+
 pub(super) fn read_row(document: &mut Document, handle: Handle, lines: &Value) -> Option<()> {
     let (pairs, []) = lines.as_array()?.as_chunks::<2>() else {
         return None;
@@ -127,6 +148,11 @@ pub(super) fn read_row(document: &mut Document, handle: Handle, lines: &Value) -
                 _ if style.dimtfill == 0 => style.dimtfillclr = value.parse().ok()?,
                 _ => {}
             }
+            continue;
+        }
+        if name == OWN_UCS {
+            let window = (document.vports.iter_mut()).find(|row| row.handle == handle)?;
+            window.ucs_per_viewport = value.parse().ok()?;
             continue;
         }
         let value = parse_handle(value)?;

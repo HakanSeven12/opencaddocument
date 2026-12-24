@@ -711,6 +711,11 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         }
     }
     let mut said: HashMap<Handle, Lines> = properties::row_lines(document).collect();
+    said.extend(properties::window_lines(
+        document,
+        &writer.drawing,
+        &writer.model_window_handles,
+    ));
     for (handle, path) in &paths {
         if let Some(lines) = said.remove(handle) {
             export.set(path, PROPERTIES, json!(lines));

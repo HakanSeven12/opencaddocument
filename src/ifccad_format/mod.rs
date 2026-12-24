@@ -924,6 +924,9 @@ fn structure_in<'a>(
         record.scale_uniformly = block.uniform_scaling;
         record.base_point = vector(block.base_point);
         record.units = unit_code(&block.insertion_unit);
+        record.flags.has_attributes = (block.entities.iter())
+            .filter_map(IfccadEntity::as_native)
+            .any(|entity| matches!(entity.kind, IfccadEntityKind::AttributeDefinition(_)));
         record.handle =
             names
                 .identities
@@ -1784,6 +1787,7 @@ impl Writer<'_> {
                                 height: text.height,
                             },
                         };
+                        (self.losses).note("the size that a text between two points came to");
                         (start, 0.0, dy.atan2(dx), layout)
                     }
                     H::Middle => (
