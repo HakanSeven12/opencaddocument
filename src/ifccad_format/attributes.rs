@@ -104,7 +104,7 @@ fn value_out(
             w.losses.note("attribute MText cannot be represented without changing active content; entire attribute omitted");
             return Ok(None);
         }
-        let Some(layer_id) = w.layers.get(&m.common.layer.to_ascii_lowercase()).copied() else {
+        let Some(layer_id) = w.layers.get(&name_key(&m.common.layer)).copied() else {
             return Err(annotation::invalid("unresolved embedded attribute layer"));
         };
         Some(Box::new(IfccadAttributeMText {
@@ -190,9 +190,12 @@ pub(super) fn children_out(
         };
         let layer_id = *w
             .layers
-            .get(&a.common.layer.to_ascii_lowercase())
+            .get(&name_key(&a.common.layer))
             .ok_or_else(|| annotation::invalid("unresolved attribute layer"))?;
-        let id = w.drawing.id_counters.allocate_entity_id()?;
+        let id = match w.identities.id(Domain::Entity, a.common.handle) {
+            Some(id) => id,
+            None => w.drawing.id_counters.allocate_entity_id()?,
+        };
         if !a.common.handle.is_null() {
             w.entity_ids.insert(a.common.handle, id);
         }
@@ -324,7 +327,7 @@ pub(super) fn children_in(
             losses.note(format!("attribute {} omitted", a.id));
             continue;
         };
-        v.common.handle = doc.allocate_handle();
+        v.common.handle = names.identities.place(doc, Domain::Entity, a.id, None);
         v.common.owner_handle = handle;
         v.common.layer = names
             .layers
@@ -455,7 +458,18 @@ pub(super) fn finish_import(
     }
     Ok(())
 }
-pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
+/// Name what the attributes of blocks belong to and what their fields read. One
+/// that names what IFCCAD has no kind for is kept as CAD has it.
+pub(super) fn finish_export(w: &mut Writer<'_>) {
+    // A definition that is left out takes along the blocks that name it.
+    for definitions in [true, false] {
+        for (handle, reason) in bind(w, definitions) {
+            w.leave_out(handle, reason);
+        }
+    }
+}
+
+fn bind(w: &mut Writer<'_>, definitions: bool) -> Vec<(Handle, String)> {
     let mut links = HashMap::new();
     for e in w.document.entities() {
         if let EntityType::Insert(i) = e {
@@ -469,6 +483,8 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
         }
     }
     let ids = &w.entity_ids;
+    let handles: HashMap<u64, Handle> = ids.iter().map(|(handle, id)| (*id, *handle)).collect();
+    let mut refused = Vec::new();
     for e in w
         .drawing
         .model
@@ -483,12 +499,12 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
         .chain(w.drawing.blocks.iter_mut().flat_map(|b| &mut b.entities))
         .filter_map(|e| e.as_native_mut())
     {
-        match &mut e.kind {
-            IfccadEntityKind::AttributeDefinition(a) => {
-                super::attribute_fields::bind(&mut a.fields, ids)?
+        let bound = match &mut e.kind {
+            IfccadEntityKind::AttributeDefinition(a) if definitions => {
+                super::attribute_fields::bind(&mut a.fields, ids)
             }
-            IfccadEntityKind::BlockInstance { attributes, .. } => {
-                for a in attributes {
+            IfccadEntityKind::BlockInstance { attributes, .. } if !definitions => {
+                attributes.iter_mut().try_for_each(|a| {
                     if let Some(h) = links.get(&a.id) {
                         a.value.definition_id = ids.get(h).copied();
                         if a.value.definition_id.is_none() {
@@ -497,11 +513,14 @@ pub(super) fn finish_export(w: &mut Writer<'_>) -> Result<(), Error> {
                             ));
                         }
                     }
-                    super::attribute_fields::bind(&mut a.value.fields, ids)?;
-                }
+                    super::attribute_fields::bind(&mut a.value.fields, ids)
+                })
             }
-            _ => {}
+            _ => Ok(()),
+        };
+        if let (Err(reason), Some(handle)) = (bound, handles.get(&e.id)) {
+            refused.push((*handle, reason.to_string()));
         }
     }
-    Ok(())
+    refused
 }

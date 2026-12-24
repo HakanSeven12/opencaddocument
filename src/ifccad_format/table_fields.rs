@@ -9,7 +9,8 @@ use ifccad::{
     IfccadTableFieldRecord as Record, IfccadTableRange as Range, IfccadTableValue as Value,
 };
 
-pub(super) fn capture(document: &Document, root: Handle, owner: Handle) -> Result<Graph, Error> {
+pub(super) fn capture(writer: &mut Writer, root: Handle, owner: Handle) -> Result<Graph, Error> {
+    let document = writer.document;
     let mut pending = vec![(root, owner)];
     let mut ids = HashMap::new();
     let mut fields = Vec::new();
@@ -93,11 +94,13 @@ pub(super) fn capture(document: &Document, root: Handle, owner: Handle) -> Resul
             })
         })
         .collect::<Result<_, Error>>()?;
-    Ok(Graph {
+    let graph = Graph {
         root: ids[&root],
         next_id: ids.len() as u64 + 1,
         records,
-    })
+    };
+    writer.fields.extend(ids.into_keys());
+    Ok(graph)
 }
 
 fn cache_out(value: &CellValue, display: &str) -> Result<Cache, Error> {

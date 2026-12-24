@@ -8,7 +8,7 @@
 //! pictures are mapped independently by `dimension_graphics`; this module does
 //! not regenerate them or infer their freshness from the definition.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use acadrust::entities::{AttachmentPointType, Dimension, DimensionAligned, DimensionLinear};
 use acadrust::objects::{
@@ -135,14 +135,27 @@ pub(super) fn override_codes(common: &EntityCommon) -> std::collections::BTreeSe
         .map(|(code, _)| code)
         .collect()
 }
-fn has_normalized_override_presence(
-    style: &DimStyle,
-    effective: &DimStyle,
-    common: &EntityCommon,
+/// Whether two records set the same variables to the same values, in any order.
+pub(super) fn same_overrides(
+    a: Option<&ExtendedDataRecord>,
+    b: Option<&ExtendedDataRecord>,
 ) -> bool {
-    override_values(common).into_iter().any(|(code, _)| {
-        !CODES.contains(&code) || variable(style, code) == variable(effective, code)
-    })
+    let settled = |record: &ExtendedDataRecord| {
+        let mut values = record.values.clone();
+        if let [XDataValue::String(name), XDataValue::ControlString(_), variables @ .., XDataValue::ControlString(_)] =
+            values.as_mut_slice()
+        {
+            if name == "DSTYLE" {
+                let (pairs, _) = variables.as_chunks_mut::<2>();
+                pairs.sort_by_key(|[code, _]| match code {
+                    XDataValue::Integer16(code) => *code,
+                    _ => i16::MAX,
+                });
+            }
+        }
+        values
+    };
+    a.map(settled) == b.map(settled)
 }
 
 /// The overrides that turn `base` into `effective`, as a `DSTYLE` record.
@@ -709,11 +722,7 @@ fn pattern_choice_out(
         .line_types
         .iter()
         .find(|linetype| !handle.is_null() && linetype.handle == handle)
-        .and_then(|linetype| {
-            writer
-                .line_patterns
-                .get(&linetype.name.to_ascii_lowercase())
-        })
+        .and_then(|linetype| writer.line_patterns.get(&name_key(&linetype.name)))
         .map_or(DimensionAppearanceChoice::InheritEntity, |id| {
             DimensionAppearanceChoice::Explicit(*id)
         })
@@ -798,7 +807,7 @@ pub(super) fn write_styles(writer: &mut Writer) -> Result<(), Error> {
 /// first.
 pub(super) fn write_style(writer: &mut Writer, name: &str) -> Result<(), Error> {
     let document = writer.document;
-    let key = name.to_ascii_lowercase();
+    let key = name_key(name);
     let Some(style) = document.dim_styles.get(name) else {
         return Ok(());
     };
@@ -817,7 +826,10 @@ pub(super) fn write_style(writer: &mut Writer, name: &str) -> Result<(), Error> 
     if writer.dim_styles.contains_key(&key) {
         return Ok(());
     }
-    let id = writer.drawing.id_counters.allocate_dimension_style_id()?;
+    let id = match writer.identities.id(Domain::DimensionStyle, style.handle) {
+        Some(id) => ifccad::IfccadDimensionStyleId(id),
+        None => writer.drawing.id_counters.allocate_dimension_style_id()?,
+    };
     writer
         .dim_styles
         .insert(key.clone(), (id, settings.clone()));
@@ -860,16 +872,12 @@ pub(super) fn read_styles(
         }
         converted.annotative = style.annotative;
         converted.dimldrblk = leader::arrow_in(style.leader_arrow, names, document)?;
-        match document.dim_styles.get_mut(&style.name) {
-            Some(existing) => {
-                converted.handle = existing.handle;
-                *existing = converted;
-            }
-            None => {
-                converted.handle = document.allocate_handle();
-                document.dim_styles.add(converted)?;
-            }
-        }
+        let existing = document.dim_styles.get(&style.name).map(|v| v.handle);
+        converted.handle =
+            names
+                .identities
+                .place(document, Domain::DimensionStyle, style.id.0, existing);
+        document.dim_styles.add_or_replace(converted);
         names.dim_styles.insert(
             style.id,
             (
@@ -923,7 +931,7 @@ pub(super) fn dimension_out(
         ),
     };
     write_style(writer, &base.style_name).ok()?;
-    let key = base.style_name.to_ascii_lowercase();
+    let key = name_key(&base.style_name);
     let key = match writer.dim_styles.contains_key(&key) {
         true => key,
         false => "standard".to_string(),
@@ -933,7 +941,7 @@ pub(super) fn dimension_out(
     let style = document
         .dim_styles
         .iter()
-        .find(|s| s.name.eq_ignore_ascii_case(&key))?;
+        .find(|s| name_key(&s.name) == key)?;
 
     let normal = base.normal;
     let origin = to_ocs(line, normal);
@@ -1003,15 +1011,6 @@ pub(super) fn dimension_out(
     // Own overrides: the style's settings against those with the DSTYLE
     // record applied, plus what CAD keeps on the entity.
     let effective_style = with_overrides(style, &base.common);
-    if !matches!(
-        definition,
-        DimensionDefinition::Linear { .. } | DimensionDefinition::Aligned { .. }
-    ) && has_normalized_override_presence(style, &effective_style, &base.common)
-    {
-        writer
-            .losses
-            .note("dimension authored override presence normalized; effective values retained");
-    }
     let mut effective = match overrides_record(style, &effective_style) {
         None => base_settings.clone(),
         Some(_) => {
@@ -1036,7 +1035,23 @@ pub(super) fn dimension_out(
     if base.horizontal_direction != 0.0 {
         writer.losses.note("dimension text direction");
     }
-    let associations = associations_out(document, dimension, &mut writer.losses);
+    if let Ok(measurement) = evaluate_dimension(&definition) {
+        let measured = measured(measurement);
+        let given = base.actual_measurement;
+        if (given - measured).abs() > 1e-9 * measured.abs().max(1.0) {
+            writer.losses.note("the measurement a dimension gives");
+        }
+    }
+    let mut unsaid = Losses::default();
+    let associations = associations_out(document, dimension, &mut unsaid);
+    let unsaid = unsaid.take_messages();
+    if !unsaid.is_empty() {
+        let own = base.common.handle;
+        let links = (document.objects.iter())
+            .filter(|(_, object)| associated_dimension(object) == Some(own))
+            .map(|(handle, _)| (*handle, unsaid.join("; ")));
+        writer.refused.extend(links);
+    }
     if !associations.is_empty() {
         writer
             .dimension_sources
@@ -1054,6 +1069,12 @@ pub(super) fn dimension_out(
         ifc_xref_anchors: Vec::new(),
         graphics: None,
     })))
+}
+
+fn measured(measurement: DimensionMeasurement) -> f64 {
+    match measurement {
+        DimensionMeasurement::Distance(value) | DimensionMeasurement::Angle(value) => value,
+    }
 }
 
 pub(super) fn dimension_in(
@@ -1132,9 +1153,7 @@ pub(super) fn dimension_in(
     base.normal = normal;
     base.definition_point = dimension_point;
     if let Ok(measurement) = evaluate_dimension(&source.definition) {
-        base.actual_measurement = match measurement {
-            DimensionMeasurement::Distance(v) | DimensionMeasurement::Angle(v) => v,
-        };
+        base.actual_measurement = measured(measurement);
     }
     base.set_text_override(label_in(&source.label));
     if let DimensionTextPlacement::Explicit {
@@ -1333,26 +1352,89 @@ fn ocs_to_world(point: Vector3, normal: Vector3) -> Vector3 {
 
 // ---------------------------------------------------------------- associations
 
+type PointLink = (DimensionRole, Handle, DimensionPointSelector);
+
+fn association(object: &ObjectType) -> Option<&AssocDimensionAssociation> {
+    let ObjectType::Associative(object) = object else {
+        return None;
+    };
+    match &object.data {
+        AssociativeData::DimensionAssociation(association) => Some(association),
+        _ => None,
+    }
+}
+
+/// The dimension whose DIMASSOC `object` is.
+pub(super) fn associated_dimension(object: &ObjectType) -> Option<Handle> {
+    association(object).map(|association| association.dimension)
+}
+
+/// The DIMASSOCs of the dimensions in `ids`, whose export says what of them it
+/// left out.
+pub(super) fn held_associations<'a>(
+    document: &'a Document,
+    ids: &'a HashMap<Handle, u64>,
+) -> impl Iterator<Item = Handle> + 'a {
+    (document.objects.iter())
+        .filter(|(_, object)| associated_dimension(object).is_some_and(|d| ids.contains_key(&d)))
+        .map(|(handle, _)| *handle)
+}
+
+/// Whether `kept`, an object as the CAD file had it, takes its place. A
+/// DIMASSOC then replaces the one read for its dimension, but gives way when
+/// the drawing has associated the dimension otherwise since.
+pub(super) fn take_association(document: &mut Document, kept: &ObjectType) -> bool {
+    let Some(kept) = association(kept) else {
+        return true;
+    };
+    let read = (document.objects.iter())
+        .filter_map(|(handle, object)| Some((*handle, association(object)?)))
+        .find(|(_, read)| read.dimension == kept.dimension);
+    let Some((handle, read)) = read else {
+        return true;
+    };
+    let Some(EntityType::Dimension(dimension)) = document.get_entity(kept.dimension) else {
+        return true;
+    };
+    let losses = &mut Losses::default();
+    let known = point_links(document, dimension, kept, losses);
+    let agrees =
+        (point_links(document, dimension, read, losses).iter()).all(|link| known.contains(link));
+    if agrees {
+        document.objects.remove(&handle);
+    }
+    agrees
+}
+
 /// A dimension's point associations: role, source entity and the point of
 /// it, from the dimension's DIMASSOC object.
 fn associations_out(
     document: &Document,
     dimension: &Dimension,
     losses: &mut Losses,
-) -> Vec<(DimensionRole, Handle, DimensionPointSelector)> {
-    let dimension_handle = dimension.base().common.handle;
-    let mut associations = document.objects.values().filter_map(|object| match object {
-        ObjectType::Associative(object) => match &object.data {
-            AssociativeData::DimensionAssociation(a) if a.dimension == dimension_handle => Some(a),
-            _ => None,
-        },
-        _ => None,
-    });
+) -> Vec<PointLink> {
+    let handle = dimension.base().common.handle;
+    let mut associations = (document.objects.values())
+        .filter_map(association)
+        .filter(|association| association.dimension == handle);
     let Some(association) = associations.next() else {
         return Vec::new();
     };
-    if associations.next().is_some() || association.trans_space || association.rotated_type != 0 {
-        losses.note("unsupported chained, trans-space or rotated dimension association");
+    if associations.next().is_some() {
+        losses.note("unsupported chained dimension association");
+        return Vec::new();
+    }
+    point_links(document, dimension, association, losses)
+}
+
+fn point_links(
+    document: &Document,
+    dimension: &Dimension,
+    association: &AssocDimensionAssociation,
+    losses: &mut Losses,
+) -> Vec<PointLink> {
+    if association.trans_space || association.rotated_type != 0 {
+        losses.note("unsupported trans-space or rotated dimension association");
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -1449,9 +1531,10 @@ pub(super) fn link_associations(
     sources: &HashMap<Handle, Vec<(DimensionRole, Handle, DimensionPointSelector)>>,
     losses: &mut Losses,
 ) {
-    let here: std::collections::HashMap<Handle, u64> = ids
+    let scope: HashSet<u64> = entities.iter().map(IfccadEntity::id).collect();
+    let here: HashMap<Handle, u64> = ids
         .iter()
-        .filter(|(_, id)| entities.iter().any(|entity| entity.id() == **id))
+        .filter(|(_, id)| scope.contains(id))
         .map(|(handle, id)| (*handle, *id))
         .collect();
     let by_id: HashMap<u64, Handle> = here.iter().map(|(handle, id)| (*id, *handle)).collect();

@@ -3,7 +3,14 @@
 #[path = "support/numerics.rs"]
 mod numerics;
 use ifccad::*;
-use opencaddocument::{EntityType, Format, Ifccad};
+use opencaddocument::{Document, EntityType, Format, Ifccad, Loss};
+
+/// The drawing, and what reads otherwise without anything being gone.
+fn open(bytes: &[u8]) -> (Document, Vec<Loss>) {
+    let loaded = load_ifccad_bytes(bytes, Default::default()).unwrap();
+    let opened = Ifccad.import_ifccad(loaded.document()).unwrap();
+    (opened.document, opened.remarks)
+}
 
 fn source() -> IfccadDocument {
     let mut d = numerics::native_source(&numerics::spatial_case("aa_x_below"));
@@ -170,7 +177,12 @@ fn unknown_or_malformed_mtext_codes_cannot_be_normalized_away() {
             dimension(&mut native).graphics.is_none(),
             "{value}: {losses:?}"
         );
-        assert!(losses.iter().any(|l| l.message.contains("graphics")));
+        let (back, _) = Ifccad.read(&bytes).unwrap();
+        let kept = back.entities().filter_map(|entity| match entity {
+            EntityType::MText(text) => Some(text.value.as_str()),
+            _ => None,
+        });
+        assert_eq!(kept.collect::<Vec<_>>(), [value], "{losses:?}");
     }
     let cad = mtext_picture(r"literal \\Zsecret;240");
     let (bytes, losses) = Ifccad.write(&cad).unwrap();
@@ -191,12 +203,12 @@ fn one_rounding_note_does_not_trigger_picture_omission() {
         .parts
         .push(extra);
     let encoded = encode_ifccad_document(&d).unwrap();
-    let (cad, losses) = Ifccad.read(encoded.bytes()).unwrap();
-    let notes: Vec<_> = losses
+    let (cad, remarks) = open(encoded.bytes());
+    let notes: Vec<_> = remarks
         .iter()
         .filter(|l| l.message.contains("retained with numerical rounding"))
         .collect();
-    assert_eq!(notes.len(), 1, "{losses:?}");
+    assert_eq!(notes.len(), 1, "{remarks:?}");
     assert!(notes[0].message.contains("p0"));
     assert!(notes[0].message.contains("position"));
     assert!(!notes[0].message.contains("not converted"));
@@ -215,17 +227,17 @@ fn one_rounding_note_does_not_trigger_picture_omission() {
         extrusion_direction: [0., 0., 1.],
     };
     let encoded = encode_ifccad_document(&exact).unwrap();
-    let (_, losses) = Ifccad.read(encoded.bytes()).unwrap();
+    let (_, remarks) = open(encoded.bytes());
     assert!(
-        !losses
+        !remarks
             .iter()
             .any(|l| l.message.contains("numerical rounding")),
-        "{losses:?}"
+        "{remarks:?}"
     );
 }
 
 #[test]
-fn late_marker_failure_rolls_back_picture_resources_and_retained_notes() {
+fn late_marker_failure_rolls_back_the_picture_and_keeps_its_block() {
     let mut d = source();
     d.blocks[0].anonymous = true;
     d.blocks[0].name = "*U1".into();
@@ -258,18 +270,21 @@ fn late_marker_failure_rolls_back_picture_resources_and_retained_notes() {
     let (bytes, losses) = Ifccad.write(&cad).unwrap();
     let mut native = numerics::strict_native(&bytes);
     assert!(dimension(&mut native).graphics.is_none());
-    assert!(native.blocks.iter().all(|b| b.name != "*U1"));
-    assert!(
-        losses
-            .iter()
-            .any(|l| l.message.contains("graphics") && l.message.contains("not converted")),
-        "{losses:?}"
+    let (again, _) = Ifccad.read(&bytes).unwrap();
+    assert_eq!(
+        again.entities_in_block("*U1").count(),
+        cad.entities_in_block("*U1").count()
     );
     assert!(
-        !losses
+        !losses.iter().any(|l| l.message.contains("graphics")),
+        "{losses:?}"
+    );
+    let remarks = Ifccad.export_ifccad(&cad).unwrap().remarks;
+    assert!(
+        !remarks
             .iter()
             .any(|l| l.message.contains("retained with numerical rounding")),
-        "{losses:?}"
+        "{remarks:?}"
     );
 }
 
@@ -331,7 +346,7 @@ fn rounded_text_and_marker_frames_do_not_require_extent_proofs() {
 }
 
 #[test]
-fn overflowing_picture_output_still_omits_atomically() {
+fn overflowing_picture_output_leaves_the_picture_to_its_block() {
     let mut d = source();
     single_line(&mut d);
     let mut cad = numerics::read_native(&d);
@@ -359,13 +374,14 @@ fn overflowing_picture_output_still_omits_atomically() {
     let (bytes, losses) = Ifccad.write(&cad).unwrap();
     let mut native = numerics::strict_native(&bytes);
     assert!(dimension(&mut native).graphics.is_none());
-    assert!(
-        losses
-            .iter()
-            .any(|l| l.message.contains("nonfinite picture geometry")),
-        "{losses:?}"
-    );
-    assert!(!losses
+    assert!(losses.is_empty(), "{losses:?}");
+    let outcome = Ifccad.export_ifccad(&cad).unwrap();
+    assert!(outcome.cad_records.iter().any(|record| {
+        let reason = record.reason.as_deref().unwrap_or_default();
+        reason.contains("nonfinite picture geometry")
+    }));
+    let remarks = outcome.remarks;
+    assert!(!remarks
         .iter()
         .any(|l| l.message.contains("retained with numerical rounding")));
 }
@@ -398,12 +414,12 @@ fn shared_marker_pictures_get_at_most_one_numeric_note_each() {
         .map(|e| e.id().to_string())
         .collect();
     let encoded = encode_ifccad_document(&d).unwrap();
-    let (cad, losses) = Ifccad.read(encoded.bytes()).unwrap();
-    let notes: Vec<_> = losses
+    let (cad, remarks) = open(encoded.bytes());
+    let notes: Vec<_> = remarks
         .iter()
         .filter(|l| l.message.contains("retained with numerical rounding"))
         .collect();
-    assert_eq!(notes.len(), 2, "{losses:?}");
+    assert_eq!(notes.len(), 2, "{remarks:?}");
     for id in ids {
         assert_eq!(
             notes

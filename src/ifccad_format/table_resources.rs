@@ -87,6 +87,7 @@ pub(super) fn export(writer: &mut Writer<'_>) -> Result<(), Error> {
                     .iter()
                     .map(column_out)
                     .collect::<Result<_, _>>()?;
+                writer.data_tables.insert(id, handle);
                 let owner = owner_out(writer.document, object);
                 writer.drawing.data_tables.push(IfccadDataTable {
                     id,
@@ -131,9 +132,9 @@ pub(super) fn bind_export(writer: &mut Writer<'_>) {
             Ok(())
         })();
         if let Err(error) = result {
-            writer
-                .losses
-                .note(format!("DATATABLE {}: {error}", table.settings.name));
+            if let Some(handle) = writer.data_tables.get(&table.id) {
+                writer.refused.insert(*handle, error.to_string());
+            }
             return false;
         }
         true

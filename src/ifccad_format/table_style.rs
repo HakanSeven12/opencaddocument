@@ -32,10 +32,11 @@ pub(super) fn export_styles(writer: &mut Writer<'_>) -> Result<(), Error> {
         .collect();
     styles.sort_by_key(|(handle, _)| *handle);
     for (handle, _) in &styles {
-        writer.table_styles.insert(
-            *handle,
-            writer.drawing.id_counters.allocate_table_style_id()?,
-        );
+        let id = match writer.identities.id(Domain::TableStyle, *handle) {
+            Some(id) => ifccad::IfccadTableStyleId(id),
+            None => writer.drawing.id_counters.allocate_table_style_id()?,
+        };
+        writer.table_styles.insert(*handle, id);
     }
     for (handle, mut style) in styles {
         style.ensure_cell_styles(|row| {
@@ -88,14 +89,37 @@ pub(super) fn export_styles(writer: &mut Writer<'_>) -> Result<(), Error> {
                 .as_ref()
                 .map(|style| named_out(writer, style)),
             annotative: style.annotative.then_some(true),
-            template,
+            template: None,
         };
-        writer.drawing.table_styles.push(IfccadTableStyle {
+        let mut style = IfccadTableStyle {
             id: writer.table_styles[&handle],
             settings,
-        });
+        };
+        match ifccad::validate_ifccad_table_style(&writer.drawing, &style) {
+            Ok(()) => {
+                style.settings.template = template;
+                writer.drawing.table_styles.push(style);
+            }
+            Err(reason) => {
+                writer.table_styles.remove(&handle);
+                writer.refused.insert(handle, reason.to_string());
+            }
+        }
     }
     Ok(())
+}
+
+/// Leave out the templates IFCCAD cannot hold. What a template refers to has
+/// been converted by now.
+pub(super) fn check_templates(writer: &mut Writer<'_>) {
+    for index in 0..writer.drawing.table_styles.len() {
+        let style = &writer.drawing.table_styles[index];
+        if let Err(reason) = ifccad::validate_ifccad_table_style(&writer.drawing, style) {
+            let name = &style.settings.name;
+            (writer.losses).note(format!("the template of table style {name}: {reason}"));
+            writer.drawing.table_styles[index].settings.template = None;
+        }
+    }
 }
 
 pub(super) fn import_styles(
@@ -112,7 +136,9 @@ pub(super) fn import_styles(
             Some(ObjectType::Dictionary(dictionary)) => dictionary.get(&style.settings.name),
             _ => None,
         };
-        let handle = existing.unwrap_or_else(|| document.allocate_handle());
+        let handle = names
+            .identities
+            .place(document, Domain::TableStyle, style.id.0, existing);
         names.table_styles.insert(style.id, handle);
     }
     for source in &drawing.table_styles {
@@ -172,9 +198,7 @@ pub(super) fn import_styles(
             );
         }
         let handle = style.handle;
-        if let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&dictionary) {
-            entries.insert(settings.name.clone(), handle);
-        }
+        annotation::enter(document, dictionary, &settings.name, handle);
         document
             .objects
             .insert(handle, ObjectType::TableStyle(Box::new(style)));
@@ -384,11 +408,7 @@ pub(super) fn format_out(writer: &Writer<'_>, source: &CellStyle) -> CellFormat 
                 source
                     .text_style_handle
                     .and_then(|handle| writer.style_handles.get(&handle))
-                    .or_else(|| {
-                        writer
-                            .styles
-                            .get(&source.text_style_name.to_ascii_lowercase())
-                    })
+                    .or_else(|| writer.styles.get(&name_key(&source.text_style_name)))
                     .map(|style| style.0)
             })
             .flatten(),
@@ -640,7 +660,7 @@ fn border_out(writer: &Writer<'_>, value: &CellBorder) -> Border {
                             .iter()
                             .find(|line| line.handle == handle)
                     })
-                    .map(|line| line.name.to_ascii_lowercase());
+                    .map(|line| name_key(&line.name));
                 match name.as_deref() {
                     None | Some("bylayer") => Some(IfccadMode::ByLayer),
                     Some("byblock") => Some(IfccadMode::ByBlock),

@@ -47,11 +47,18 @@ With the `ifccad` feature, the `Ifccad` format reads and writes IFCCAD drawings
 - Stored dimension graphics transfer in both directions using native CAD
   picture blocks within a supported planar profile. Unsupported pictures are
   omitted as a whole with a loss report; the supported definition is retained
-  independently. Retained numerical observations are explicitly identified in the
-  diagnostic list. No graphics are regenerated. See the
+  independently. Retained numerical observations are remarks. No graphics are regenerated. See the
   [picture coverage and preservation limits](docs/ifccad-dimension-graphics.md).
-- What IFCCAD has no place for is reported as a loss: unsupported dimension state,
-  splines, 3D solids and the like, and raster sheets.
+- What IFCCAD has no place for travels beside the drawing under `dwg::`, as the
+  DXF groups of that record, or as its DWG bytes when only its own program can
+  read it: application data, dictionaries, 3D solids, civil objects and the part
+  of an entity IFCCAD does not know. A reader of IFCCAD needs none of it; reading
+  the file here brings it back. A value edited in IFCX since stays as edited.
+- A conversion reports three levels. `losses`: something is gone. `cad_records`
+  (export only): safe, but only a CAD program reads it whole. `remarks`: nothing
+  is gone, such as a rounded last digit. `Format::read` and `Format::write`
+  return the losses only.
+- An object's IFCCAD number is its CAD handle, so it is the same after every save.
 - The block-attribute mapping covers ATTDEF and ordered INSERT-owned
   ATTRIB, including active MText, selected fields and annotation contexts; see
   [block-attribute coverage](docs/ifccad-block-attributes.md).

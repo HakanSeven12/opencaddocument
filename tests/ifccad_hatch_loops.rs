@@ -61,25 +61,29 @@ fn noise_at_large_coordinates_is_within_the_join() {
 }
 
 #[test]
-fn a_real_gap_still_names_the_edge() {
+fn a_hatch_with_a_real_gap_returns_as_it_was() {
     let open = solid(&[
         ((0.0, 0.0), (10.0, 0.0)),
         ((10.0, 0.0), (10.0, 10.0)),
         ((10.0, 10.0), (5.0, 10.0)),
     ]);
-    let losses = hatch_losses(&open);
-    assert!(
-        losses
-            .iter()
-            .any(|m| m.contains("a line edge: join distance")),
-        "{losses:?}"
-    );
+    assert!(hatch_losses(&open).is_empty(), "{:?}", hatch_losses(&open));
+    let saved = Ifccad.export_ifccad(&open).unwrap().drawing;
+    let returned = Ifccad.import_ifccad(&saved).unwrap().document;
+    let paths = |document: &Document| {
+        let hatch = document.entities().find_map(|entity| match entity {
+            EntityType::Hatch(hatch) => Some(format!("{:?}", hatch.paths[0].edges)),
+            _ => None,
+        });
+        hatch.expect("the hatch")
+    };
+    assert_eq!(paths(&returned), paths(&open));
 }
 
-/// An open loop next to a closed one is left out alone with a loss; the
-/// hatch keeps the closed loop's area (#46).
+/// An open loop next to a closed one bounds no area, so the hatch has the
+/// closed loop only (#46). The open one travels as CAD has it.
 #[test]
-fn an_open_loop_beside_a_closed_one_is_left_out_alone() {
+fn an_open_loop_beside_a_closed_one_returns_with_the_hatch() {
     let mut hatch = Hatch::new();
     hatch.is_solid = true;
     for edges in [
@@ -116,9 +120,20 @@ fn an_open_loop_beside_a_closed_one_is_left_out_alone() {
             _ => None,
         });
     assert_eq!(loops, Some(1));
-    let losses = hatch_losses(&document);
+    assert!(out.losses.is_empty(), "{:?}", out.losses);
+    let reason = out.cad_records[0].reason.as_deref().unwrap_or_default();
     assert!(
-        losses.iter().any(|m| m.contains("an open boundary loop left out")),
-        "{losses:?}"
+        reason.contains("an open boundary loop left out"),
+        "{reason}"
     );
+
+    let paths = |document: &Document| {
+        let hatch = document.entities().find_map(|e| match e {
+            EntityType::Hatch(hatch) => Some(hatch.paths.clone()),
+            _ => None,
+        });
+        format!("{:?}", hatch.unwrap())
+    };
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    assert_eq!(paths(&opened), paths(&document));
 }

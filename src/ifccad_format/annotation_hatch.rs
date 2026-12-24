@@ -1,7 +1,7 @@
 //! Saved Hatch scale and view collections; no cache evaluation or selector merging.
 use super::annotation::{child_dictionary, invalid};
 use super::*;
-use acadrust::entities::hatch::HatchPatternLine;
+use acadrust::entities::hatch::{Hatch, HatchPatternLine};
 use acadrust::objects::{
     HatchLoopContext, HatchScaleContext, HatchViewContext, ObjectContextData, ObjectContextKind,
     ObjectType,
@@ -335,91 +335,105 @@ fn view_collection(document: &Document, entity: &EntityType) -> Result<Option<Ha
     Ok(current)
 }
 
-pub(super) fn export_all(writer: &mut Writer) -> Result<(), Error> {
-    let mut converted = HashMap::new();
-    for (handle, id) in &writer.entity_ids {
-        let Some(entity @ EntityType::Hatch(_)) = writer.document.get_entity(*handle) else {
-            continue;
+type Contexts = (
+    Option<Box<IfccadAnnotation<IfccadHatchAnnotationContext>>>,
+    Option<Box<IfccadHatchAnnotationViewContexts>>,
+);
+
+/// What a hatch shows at each scale and in each view.
+fn contexts(writer: &Writer, entity: &EntityType, hatch: &Hatch) -> Result<Contexts, Error> {
+    let placement = placement_out(Vector3::new(0., 0., hatch.elevation), hatch.normal, 0.);
+    let mut annotation = annotation::export(writer, entity, |p| match p {
+        ObjectContextKind::HatchScale(p) => presentation_out(p, &placement, &writer.entity_ids),
+        _ => Err(invalid("annotation context does not match Hatch owner")),
+    })?;
+    let views = if let Some(collection) = view_collection(writer.document, entity)? {
+        let Some(ObjectType::Dictionary(d)) = writer.document.objects.get(&collection) else {
+            return Err(invalid("unresolved Hatch view collection"));
         };
-        let placement = if let EntityType::Hatch(h) = entity {
-            placement_out(Vector3::new(0., 0., h.elevation), h.normal, 0.)
-        } else {
-            unreachable!()
+        let mut out = IfccadHatchAnnotationViewContexts {
+            next_context_id: 1,
+            reference: None,
+            contexts: vec![],
         };
-        let mut annotation = annotation::export(writer, entity, |p| match p {
-            ObjectContextKind::HatchScale(p) => presentation_out(p, &placement, &writer.entity_ids),
-            _ => Err(invalid("annotation context does not match Hatch owner")),
-        })?;
-        let views = if let Some(collection) = view_collection(writer.document, entity)? {
-            let Some(ObjectType::Dictionary(d)) = writer.document.objects.get(&collection) else {
-                return Err(invalid("unresolved Hatch view collection"));
+        for (_, handle) in &d.entries {
+            let Some(ObjectType::ObjectContextData(c)) = writer.document.objects.get(handle) else {
+                return Err(invalid("unresolved Hatch view leaf"));
             };
-            let mut out = IfccadHatchAnnotationViewContexts {
-                next_context_id: 1,
+            let ObjectContextKind::HatchView(p) = &c.kind else {
+                return Err(invalid("unexpected Hatch view context class"));
+            };
+            let id = out.allocate_context_id()?;
+            if c.is_default && out.reference.replace(id).is_some() {
+                return Err(invalid("multiple default Hatch view contexts"));
+            }
+            let target = if p.view.is_null() {
+                None
+            } else if let Some(EntityType::Viewport(_)) = writer.document.get_entity(p.view) {
+                Some(IfccadAnnotationViewTarget::PaperViewport {
+                    entity_id: *writer
+                        .entity_ids
+                        .get(&p.view)
+                        .ok_or_else(|| invalid("unmapped Hatch viewport target"))?,
+                })
+            } else if let Some(id) = writer.annotation_views.get(&p.view) {
+                Some(IfccadAnnotationViewTarget::StoredView { id: *id })
+            } else if let Some(id) = writer.model_window_handles.get(&p.view) {
+                Some(IfccadAnnotationViewTarget::ModelWindow { id: *id })
+            } else {
+                return Err(invalid("unmapped Hatch view target"));
+            };
+            out.contexts.push(IfccadHatchAnnotationViewContext {
+                id,
+                scale_id: *writer
+                    .annotation_scales
+                    .get(&c.scale)
+                    .ok_or_else(|| invalid("unresolved Hatch view scale"))?,
+                target,
+                presentation: presentation_out(&p.hatch, &placement, &writer.entity_ids)?,
+                view_state: IfccadHatchContextViewState {
+                    normal: [p.view_normal.x, p.view_normal.y, p.view_normal.z],
+                    rotation: p.view_rotation,
+                    evaluate: p.evaluate_hatch,
+                },
+            });
+        }
+        Some(Box::new(out))
+    } else {
+        None
+    };
+    if views.as_ref().is_some_and(|v| !v.contexts.is_empty())
+        && annotation::data_flag(&entity.common().extended_data)?.is_none()
+    {
+        let a = annotation.get_or_insert_with(|| {
+            Box::new(IfccadAnnotation {
+                orientation: None,
+                mode: IfccadAnnotationMode::Enabled,
                 reference: None,
                 contexts: vec![],
-            };
-            for (_, handle) in &d.entries {
-                let Some(ObjectType::ObjectContextData(c)) = writer.document.objects.get(handle)
-                else {
-                    return Err(invalid("unresolved Hatch view leaf"));
-                };
-                let ObjectContextKind::HatchView(p) = &c.kind else {
-                    return Err(invalid("unexpected Hatch view context class"));
-                };
-                let id = out.allocate_context_id()?;
-                if c.is_default && out.reference.replace(id).is_some() {
-                    return Err(invalid("multiple default Hatch view contexts"));
-                }
-                let target = if p.view.is_null() {
-                    None
-                } else if let Some(EntityType::Viewport(_)) = writer.document.get_entity(p.view) {
-                    Some(IfccadAnnotationViewTarget::PaperViewport {
-                        entity_id: *writer
-                            .entity_ids
-                            .get(&p.view)
-                            .ok_or_else(|| invalid("unmapped Hatch viewport target"))?,
-                    })
-                } else if let Some(id) = writer.annotation_views.get(&p.view) {
-                    Some(IfccadAnnotationViewTarget::StoredView { id: *id })
-                } else if let Some(id) = writer.model_window_handles.get(&p.view) {
-                    Some(IfccadAnnotationViewTarget::ModelWindow { id: *id })
-                } else {
-                    return Err(invalid("unmapped Hatch view target"));
-                };
-                out.contexts.push(IfccadHatchAnnotationViewContext {
-                    id,
-                    scale_id: *writer
-                        .annotation_scales
-                        .get(&c.scale)
-                        .ok_or_else(|| invalid("unresolved Hatch view scale"))?,
-                    target,
-                    presentation: presentation_out(&p.hatch, &placement, &writer.entity_ids)?,
-                    view_state: IfccadHatchContextViewState {
-                        normal: [p.view_normal.x, p.view_normal.y, p.view_normal.z],
-                        rotation: p.view_rotation,
-                        evaluate: p.evaluate_hatch,
-                    },
-                });
-            }
-            Some(Box::new(out))
-        } else {
-            None
+            })
+        });
+        a.mode = IfccadAnnotationMode::Enabled;
+    }
+    Ok((annotation, views))
+}
+
+pub(super) fn export_all(writer: &mut Writer) {
+    let mut converted = HashMap::new();
+    let mut refused = Vec::new();
+    for (handle, id) in &writer.entity_ids {
+        let Some(entity @ EntityType::Hatch(hatch)) = writer.document.get_entity(*handle) else {
+            continue;
         };
-        if views.as_ref().is_some_and(|v| !v.contexts.is_empty())
-            && annotation::data_flag(&entity.common().extended_data)?.is_none()
-        {
-            let a = annotation.get_or_insert_with(|| {
-                Box::new(IfccadAnnotation {
-                    orientation: None,
-                    mode: IfccadAnnotationMode::Enabled,
-                    reference: None,
-                    contexts: vec![],
-                })
-            });
-            a.mode = IfccadAnnotationMode::Enabled;
+        match contexts(writer, entity, hatch) {
+            Ok(contexts) => {
+                converted.insert(*id, contexts);
+            }
+            Err(reason) => refused.push((*handle, reason.to_string())),
         }
-        converted.insert(*id, (annotation, views));
+    }
+    for (handle, reason) in refused {
+        writer.leave_out(handle, reason);
     }
     let drawing = &mut writer.drawing;
     for entity in drawing
@@ -442,5 +456,4 @@ pub(super) fn export_all(writer: &mut Writer) -> Result<(), Error> {
             }
         }
     }
-    Ok(())
 }

@@ -2,6 +2,7 @@
 use opencaddocument::entities::{AttributeDefinition, Line};
 use opencaddocument::fields::NewField;
 use opencaddocument::ifccad::{self, IfccadAttributeFieldCodePart as Part, IfccadEntityKind};
+use opencaddocument::objects::ObjectType;
 use opencaddocument::{Document, EntityType, Handle, Ifccad, Vector3};
 
 fn field_drawing(object: bool) -> (Document, Handle, Handle) {
@@ -122,8 +123,37 @@ fn selected_fields_reopen_durably_and_rebind_object_targets() {
     }
 }
 
+fn field_codes(d: &Document) -> Vec<String> {
+    let mut codes: Vec<_> = (d.objects.values())
+        .filter_map(|object| match object {
+            opencaddocument::objects::ObjectType::Field(field) => Some(field.code.clone()),
+            _ => None,
+        })
+        .collect();
+    codes.sort();
+    codes
+}
+
+/// The only record the drawing holds as CAD has it says why, and its fields
+/// are still there when the drawing is opened again.
+fn assert_kept_as_cad(d: &Document, host: Handle, reason: &str) {
+    let out = Ifccad.export_ifccad(d).unwrap();
+    let [record] = out.cad_records.as_slice() else {
+        panic!("{:?}", out.cad_records);
+    };
+    assert_eq!((record.handle, &*record.kind), (host, "ATTDEF"));
+    let told = record.reason.as_deref().unwrap_or_default();
+    assert!(told.contains(reason), "{told}");
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    assert!(matches!(
+        opened.get_entity(host),
+        Some(EntityType::AttributeDefinition(_))
+    ));
+    assert_eq!(field_codes(&opened), field_codes(d));
+}
+
 #[test]
-fn unsupported_evaluator_refuses_field_backed_attribute_instead_of_flattening() {
+fn unsupported_evaluator_keeps_a_field_backed_attribute_as_cad_has_it() {
     let (mut d, h, _) = field_drawing(false);
     d.set_text_field(
         h,
@@ -131,8 +161,7 @@ fn unsupported_evaluator_refuses_field_backed_attribute_instead_of_flattening() 
         vec![NewField::new("\\AcDiesel $(getvar,date)", "cached")],
     )
     .unwrap();
-    let error = Ifccad.export_ifccad(&d).unwrap_err();
-    assert!(error.to_string().contains("outside selected"), "{error}");
+    assert_kept_as_cad(&d, h, "outside selected");
 }
 
 #[test]
@@ -253,8 +282,7 @@ fn refused_evaluator_names_its_property_with_or_without_the_wrapper() {
         let (mut d, h, _) = field_drawing(false);
         d.set_text_field(h, "%<\\_FldIdx 0>%", vec![NewField::new(code, "Set")])
             .unwrap();
-        let error = Ifccad.export_ifccad(&d).unwrap_err().to_string();
-        assert!(error.contains("AcSm (SheetSet.Name)"), "{code}: {error}");
+        assert_kept_as_cad(&d, h, "AcSm (SheetSet.Name)");
     }
 }
 
@@ -350,10 +378,10 @@ fn a_ctab_drawing_variable_field_round_trips() {
     assert_eq!(fields(&again), stored);
 }
 
-/// A lookup field whose object slot holds a null entry is left out with a
-/// loss naming it; the rest of the drawing still exports (#48).
+/// A lookup field whose object slot holds a null entry (#48) has no form in
+/// IFCCAD. It returns as CAD had it, on the attribute it belongs to.
 #[test]
-fn a_field_bound_to_a_null_object_is_a_named_loss() {
+fn a_field_bound_to_a_null_object_returns_as_cad_had_it() {
     let (mut d, host, _) = field_drawing(true);
     let mut field = NewField::new(
         "\\AcObjProp Object(%<\\_ObjIdx 0>%).Parameter(12).lookupString",
@@ -363,20 +391,40 @@ fn a_field_bound_to_a_null_object_is_a_named_loss() {
     d.set_text_field(host, "%<\\_FldIdx 0>%", vec![field])
         .unwrap();
     let native = Ifccad.export_ifccad(&d).unwrap();
-    assert!(
-        native
-            .losses
-            .iter()
-            .any(|l| l.message.contains("AcObjProp (Parameter(12).lookupString)")
-                || l.message.contains("bound to a null object")),
-        "{:?}",
-        native.losses
-    );
+    assert!(native.losses.is_empty(), "{:?}", native.losses);
     assert!(native
         .drawing
         .model
         .entities
         .iter()
         .filter_map(|e| e.as_native())
-        .all(|e| !matches!(&e.kind, IfccadEntityKind::AttributeDefinition(a) if a.fields.is_some())));
+        .all(
+            |e| !matches!(&e.kind, IfccadEntityKind::AttributeDefinition(a) if a.fields.is_some())
+        ));
+
+    let opened = Ifccad.import_ifccad(&native.drawing).unwrap();
+    let returned = opened.entity_handles[&native.entity_ids[&host]];
+    let field = |d: &Document, host: Handle| {
+        let common = d.get_entity(host).unwrap().common();
+        let mut at = common.xdictionary_handle.unwrap();
+        for name in ["ACAD_FIELD", "TEXT"] {
+            let ObjectType::Dictionary(entries) = &d.objects[&at] else {
+                panic!("{name} is not in a dictionary");
+            };
+            at = entries.get(name).unwrap();
+        }
+        let ObjectType::Field(text) = &d.objects[&at] else {
+            panic!("the text of the attribute has no field");
+        };
+        let ObjectType::Field(lookup) = &d.objects[&text.child_fields[0]] else {
+            panic!("the lookup is gone");
+        };
+        (
+            text.code.clone(),
+            lookup.evaluator_id.clone(),
+            lookup.code.clone(),
+            lookup.referenced_objects.clone(),
+        )
+    };
+    assert_eq!(field(&opened.document, returned), field(&d, host));
 }

@@ -24,7 +24,7 @@ raster = ["acadrust/raster"]
 toolsets = ["acadrust/toolsets"]
 # The IFCCAD profile (IFCX syntax, `.ifcx` files) through the ifccad library
 # (OpenAEC Foundation).
-ifccad = ["dep:ifccad", "dep:web-time", "dep:num-rational", "dep:num-traits", "dep:serde", "dep:serde_json", "dep:sha2"]
+ifccad = ["dep:ifccad", "dep:base64", "dep:web-time", "dep:num-rational", "dep:num-traits", "dep:serde", "dep:serde_json", "dep:sha2"]
 # Deprecated: the former name of the `ifccad` feature.
 ifcx = ["ifccad"]
 
@@ -34,7 +34,8 @@ rmp-serde = { version = "=1.3.0", optional = true }
 serde_ignored = { version = "=0.1.14", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 # ifccad only reads and writes IFCCAD files; the mapping to `Document` lives here.
-ifccad = { git = "https://github.com/OpenAEC-Foundation/ifccad.git", rev = "1124e6561df2e009a5534b88179df75d51fb00c9", optional = true }
+ifccad = { git = "https://github.com/OpenAEC-Foundation/ifccad.git", rev = "a18569f9e1e548277425f08e59567625a4ad95dd", optional = true }
+base64 = { version = "0.22", optional = true }
 web-time = { version = "1", optional = true }
 num-rational = { version = "0.4", optional = true }
 num-traits = { version = "0.2", optional = true }

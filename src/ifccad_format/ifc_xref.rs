@@ -530,9 +530,7 @@ pub(super) fn add_blocks(
             suffix += 1;
         }
         let mut record = BlockRecord::new(name.clone());
-        record.handle = document.allocate_handle();
-        record.block_entity_handle = document.allocate_handle();
-        record.block_end_handle = document.allocate_handle();
+        names.identities.own_block(document, &mut record);
         record.flags.is_xref = true;
         record.flags.is_xref_overlay = *reference_type == IfccadXrefReferenceType::Overlay;
         // The OCS materializer delivers its projected CAD line coordinates in millimetres.

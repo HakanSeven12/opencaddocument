@@ -18,9 +18,8 @@ use ifccad::geometry_kernel::hatch::{
     validate_hatch_classic_settings, validate_hatch_fill, validate_hatch_gradient, HatchAreaRule,
     HatchBoundary2, HatchBoundaryConstruction, HatchClassicFill, HatchClassicSettings,
     HatchCreationType, HatchDash, HatchEdge2, HatchFailureReason, HatchFill, HatchGradient,
-    HatchGradientColorMode,
-    HatchGradientType, HatchLineFamily, HatchLinePattern, HatchLoopProvenance,
-    HatchPatternDefinitionLine, DEFAULT_HATCH_JOIN_TOLERANCE,
+    HatchGradientColorMode, HatchGradientType, HatchLineFamily, HatchLinePattern,
+    HatchLoopProvenance, HatchPatternDefinitionLine, DEFAULT_HATCH_JOIN_TOLERANCE,
 };
 use ifccad::{IfccadHatch, IfccadHatchLoop};
 
@@ -41,6 +40,10 @@ const GRADIENTS: [(HatchGradientType, &str); 9] = [
 /// A hatch IFCX cannot hold is noted as a loss under its pattern name and
 /// the reason, so a drawing's report groups the rejected hatches by cause.
 pub(super) fn hatch_out(hatch: &Hatch, losses: &mut Losses) -> Option<IfccadEntityKind> {
+    // An MPOLYGON is an area of its own that is also filled.
+    if hatch.is_mpolygon {
+        return None;
+    }
     match hatch_kind(hatch, losses) {
         Ok(kind) => Some(kind),
         Err(reason) => {

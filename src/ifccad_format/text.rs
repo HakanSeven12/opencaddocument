@@ -152,6 +152,7 @@ pub(super) fn text_value(runs: &[TextRun]) -> String {
         let wanted = [run.underline, run.overline, run.strike_through];
         for (index, code) in ["%%u", "%%o", "%%k"].into_iter().enumerate() {
             if decorations[index] != wanted[index] {
+                part_percents(&mut out);
                 out.push_str(code);
                 decorations[index] = wanted[index];
             }
@@ -186,15 +187,22 @@ fn percent_code(chars: &[char], at: usize) -> Option<(Percent, usize)> {
     Some((code, at + 1))
 }
 
-/// `text` with every `%` that could start a `%%` code written as `%%%`.
+/// Make way for a `%`: one that already ends `out` becomes `%%%`, so that the
+/// two do not read as the start of a `%%` code.
+fn part_percents(out: &mut String) {
+    let last = out.len() - out.trim_end_matches('%').len();
+    if last % 3 == 1 {
+        out.push_str("%%");
+    }
+}
+
+/// Add `text` to `out`, its `%` never read as a `%%` code.
 fn push_percent_safe(out: &mut String, text: &str, mut push: impl FnMut(&mut String, char)) {
-    let chars: Vec<char> = text.chars().collect();
-    for (index, c) in chars.iter().enumerate() {
-        match c {
-            '%' if matches!(chars.get(index + 1), Some('%') | None) => out.push_str("%%%"),
-            c if c.is_control() => {}
-            c => push(out, *c),
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if c == '%' {
+            part_percents(out);
         }
+        push(out, c);
     }
 }
 
@@ -644,8 +652,8 @@ pub(super) fn emit_mtext(
                     text,
                     character_format,
                 } => {
-                    let mut body = String::new();
-                    push_percent_safe(&mut body, text, |out, c| match c {
+                    scope.enter(&mut out, merge_format(&base, character_format));
+                    push_percent_safe(&mut out, text, |out, c| match c {
                         '\\' => out.push_str("\\\\"),
                         '{' => out.push_str("\\{"),
                         '}' => out.push_str("\\}"),
@@ -654,8 +662,6 @@ pub(super) fn emit_mtext(
                         '^' => out.push_str("{^}"),
                         c => out.push(c),
                     });
-                    scope.enter(&mut out, merge_format(&base, character_format));
-                    out.push_str(&body);
                 }
                 MTextInline::Tab => out.push_str("^I"),
                 MTextInline::ColumnBreak => out.push_str("\\N"),
@@ -862,7 +868,7 @@ fn merge_paragraph(parent: &ParagraphFormat, child: &ParagraphFormat) -> Paragra
 // ---------------------------------------------------------------- MTEXT entity
 
 pub(super) fn mtext_out(writer: &mut Writer, mtext: &MText) -> Option<IfccadEntityKind> {
-    let style_id = *writer.styles.get(&mtext.style.to_ascii_lowercase())?;
+    let style_id = *writer.styles.get(&name_key(&mtext.style))?;
     if mtext.height.is_nan() || mtext.height <= 0.0 {
         return None;
     }
@@ -885,7 +891,10 @@ pub(super) fn mtext_out(writer: &mut Writer, mtext: &MText) -> Option<IfccadEnti
             }
         },
     };
-    let mut content = parse_mtext(&mtext.value);
+    let (mut content, is_understood) = parse_mtext_checked(&mtext.value);
+    if !is_understood {
+        writer.losses.note("MText codes");
+    }
     if columns.is_none() {
         for paragraph in &mut content {
             paragraph
@@ -1188,6 +1197,9 @@ fn background_out(mtext: &MText, losses: &mut Losses) -> Option<MTextBackground<
         }
     };
     let fill = if flags & 2 != 0 {
+        if mtext.background_color != MText::new().background_color {
+            losses.note("MText background colour while the canvas shows");
+        }
         MTextFill::Canvas
     } else if flags & 1 != 0 {
         match color_out(mtext.background_color) {

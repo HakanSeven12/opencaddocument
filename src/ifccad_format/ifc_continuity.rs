@@ -7,7 +7,7 @@ use acadrust::objects::{Dictionary, ObjectType, XRecord, XRecordEntry};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-const DICTIONARY: &str = "OPENAEC_IFC_XREF_CONTINUITY";
+pub(super) const DICTIONARY: &str = "OPENAEC_IFC_XREF_CONTINUITY";
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 240;
 
@@ -51,6 +51,13 @@ fn dictionary(document: &Document) -> Result<Option<&Dictionary>, String> {
         }
         _ => Err("Invalid IFC continuity dictionary owner".into()),
     }
+}
+
+/// The comparison packets, which IFCCAD holds as the references they are of.
+pub(super) fn held(document: &Document) -> Vec<Handle> {
+    let dictionary = dictionary(document).ok().flatten();
+    let entries = dictionary.map_or(&[][..], |dictionary| &dictionary.entries);
+    entries.iter().map(|(_, handle)| *handle).collect()
 }
 
 fn token_is_valid(token: &str) -> bool {

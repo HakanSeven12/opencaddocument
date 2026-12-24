@@ -2,11 +2,15 @@
 use super::*;
 use acadrust::objects::{MultiLeaderStyle, ObjectType};
 
-fn source_common(source: &MultiLeaderStyle) -> MultiLeader {
+fn source_common(source: &MultiLeaderStyle, document: &Document) -> MultiLeader {
     let mut v = MultiLeader::new();
     v.path_type = (source.path_type as i16).into();
     v.line_color = source.line_color;
-    v.line_type_handle = source.line_type_handle;
+    // A CAD file takes a style without a linetype to be ByLayer.
+    v.line_type_handle = source
+        .line_type_handle
+        .filter(|handle| !handle.is_null())
+        .or_else(|| Some(document.line_types.get("ByLayer")?.handle));
     v.line_weight = source.line_weight;
     v.enable_landing = source.enable_landing;
     v.enable_dogleg = source.enable_dogleg;
@@ -37,6 +41,8 @@ fn source_common(source: &MultiLeaderStyle) -> MultiLeader {
     v.scale_factor = source.scale_factor;
     v
 }
+/// A style IFCCAD cannot hold is left to the CAD records, as is every
+/// multileader that names it.
 pub(in crate::ifccad_format) fn export(writer: &mut Writer) -> Result<(), Error> {
     let mut sources: Vec<_> = writer
         .document
@@ -49,57 +55,78 @@ pub(in crate::ifccad_format) fn export(writer: &mut Writer) -> Result<(), Error>
         .collect();
     sources.sort_by(|a, b| a.name.cmp(&b.name).then(a.handle.cmp(&b.handle)));
     for source in sources {
-        let id = writer
-            .drawing
-            .id_counters
-            .allocate_multi_leader_style_id()?;
-        writer.multi_leader_styles.insert(source.handle, id);
-        let mut style = IfccadMultiLeaderStyle::new(id, source.name.clone());
-        style.common = common_out(writer, &source_common(source))?;
-        style.description = source.description.clone();
-        style.landing_gap = source.landing_gap;
-        style.default_m_text.content = text::picture_mtext_content(&source.default_text)
-            .ok_or_else(|| {
-                annotation::invalid("MLeader style default text contains unsupported formatting")
-            })?;
-        file_sources::bind_default_fonts(writer, source.handle, &mut style.default_m_text)?;
-        style.text_always_left = source.text_always_left;
-        style.block_scale_enabled = source.enable_block_scale;
-        style.block_rotation_enabled = source.enable_block_rotation;
-        style.align_space = source.align_space;
-        style.break_gap_size = source.break_gap_size;
-        style.max_leader_points = u32::try_from(source.max_leader_points)
-            .map_err(|_| annotation::invalid("negative MLeader style point limit"))?;
-        style.first_segment_angle = source.first_segment_angle;
-        style.second_segment_angle = source.second_segment_angle;
-        style.leader_draw_order = match source.leader_draw_order as i16 {
-            0 => IfccadMultiLeaderDrawOrder::HeadFirst,
-            1 => IfccadMultiLeaderDrawOrder::TailFirst,
-            _ => {
-                return Err(annotation::invalid(
-                    "unknown MLeader style leader draw order",
-                ))
-            }
+        let counters = &mut writer.drawing.id_counters;
+        let id = match writer
+            .identities
+            .id(Domain::MultiLeaderStyle, source.handle)
+        {
+            Some(id) => ifccad::IfccadMultiLeaderStyleId(id),
+            None => counters.allocate_multi_leader_style_id()?,
         };
-        style.content_draw_order = match source.multileader_draw_order as i16 {
-            0 => IfccadMultiLeaderContentDrawOrder::ContentFirst,
-            1 => IfccadMultiLeaderContentDrawOrder::LeadersFirst,
-            _ => {
-                return Err(annotation::invalid(
-                    "unknown MLeader style content draw order",
-                ))
+        match style_out(writer, source, id) {
+            Ok(style) => {
+                writer.multi_leader_styles.insert(source.handle, id);
+                writer.drawing.multi_leader_styles.push(style);
             }
-        };
-        style.annotative = source.is_annotative;
-        if source.property_changed || source.unknown_flag_298 {
-            writer.losses.note(format!(
-                "MLeader style {} unqualified CAD bookkeeping flags",
-                source.name
-            ));
+            Err(reason) => {
+                writer.refused.insert(source.handle, reason.to_string());
+            }
         }
-        writer.drawing.multi_leader_styles.push(style);
     }
     Ok(())
+}
+fn style_out(
+    writer: &mut Writer,
+    source: &MultiLeaderStyle,
+    id: ifccad::IfccadMultiLeaderStyleId,
+) -> Result<IfccadMultiLeaderStyle, Error> {
+    let mut style = IfccadMultiLeaderStyle::new(id, source.name.clone());
+    style.common = common_out(writer, &source_common(source, writer.document))?;
+    style.description = source.description.clone();
+    style.landing_gap = source.landing_gap;
+    style.default_m_text.content =
+        text::picture_mtext_content(&source.default_text).ok_or_else(|| {
+            annotation::invalid("MLeader style default text contains unsupported formatting")
+        })?;
+    file_sources::bind_default_fonts(writer, source.handle, &mut style.default_m_text)?;
+    style.text_always_left = source.text_always_left;
+    style.block_scale_enabled = source.enable_block_scale;
+    style.block_rotation_enabled = source.enable_block_rotation;
+    style.align_space = source.align_space;
+    style.break_gap_size = source.break_gap_size;
+    style.max_leader_points = u32::try_from(source.max_leader_points)
+        .map_err(|_| annotation::invalid("negative MLeader style point limit"))?;
+    style.first_segment_angle = source.first_segment_angle;
+    style.second_segment_angle = source.second_segment_angle;
+    style.leader_draw_order = match source.leader_draw_order as i16 {
+        0 => IfccadMultiLeaderDrawOrder::HeadFirst,
+        1 => IfccadMultiLeaderDrawOrder::TailFirst,
+        _ => {
+            return Err(annotation::invalid(
+                "unknown MLeader style leader draw order",
+            ))
+        }
+    };
+    style.content_draw_order = match source.multileader_draw_order as i16 {
+        0 => IfccadMultiLeaderContentDrawOrder::ContentFirst,
+        1 => IfccadMultiLeaderContentDrawOrder::LeadersFirst,
+        _ => {
+            return Err(annotation::invalid(
+                "unknown MLeader style content draw order",
+            ))
+        }
+    };
+    style.annotative = source.is_annotative;
+    if source.property_changed || source.unknown_flag_298 {
+        writer.losses.located_loss(
+            source.handle,
+            format!(
+                "MLeader style {} unqualified CAD bookkeeping flags: not converted",
+                source.name
+            ),
+        );
+    }
+    Ok(style)
 }
 pub(in crate::ifccad_format) fn import(
     drawing: &IfccadDocument,
@@ -115,7 +142,10 @@ pub(in crate::ifccad_format) fn import(
             Some(ObjectType::Dictionary(d)) => d.get(&source.name),
             _ => None,
         };
-        let handle = existing.unwrap_or_else(|| document.allocate_handle());
+        let handle =
+            names
+                .identities
+                .place(document, Domain::MultiLeaderStyle, source.id.0, existing);
         let mut style = MultiLeaderStyle::new(&source.name);
         style.handle = handle;
         style.owner_handle = dictionary;
@@ -190,9 +220,7 @@ pub(in crate::ifccad_format) fn import(
         document
             .objects
             .insert(handle, ObjectType::MultiLeaderStyle(Box::new(style)));
-        if let Some(ObjectType::Dictionary(d)) = document.objects.get_mut(&dictionary) {
-            d.insert(&source.name, handle);
-        }
+        annotation::enter(document, dictionary, &source.name, handle);
         names.multi_leader_styles.insert(source.id, handle);
     }
     Ok(())

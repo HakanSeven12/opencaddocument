@@ -6,7 +6,7 @@ use crate::selection_storage;
 
 mod retention;
 pub use retention::IfccadRoundtripContext;
-pub(super) use retention::SavedIdentities;
+pub(super) use retention::{Packages, SavedIdentities};
 use retention::{Placement, RetainedResources};
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ fn preserved_common(payload: &SelectionPayload) -> Option<&EntityCommon> {
 }
 const ROOT_LINETYPE: &str = "root-linetype";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Owner<T = Handle> {
     Model,
     Paper(T),
@@ -69,19 +69,26 @@ pub(super) fn capture_group(
     let mut roots: Vec<_> = entities
         .iter()
         .copied()
-        .filter(|e| needs_preservation(e))
+        .filter(|e| needs_preservation(e) && writer.document.layers.contains(&e.common().layer))
         .collect();
     if roots.is_empty() {
         return Ok(HashMap::new());
     }
-    let backing = writer
-        .drawing
-        .id_counters
-        .allocate_preservation_record_id()?;
-    let namespace = writer.roundtrip.map_or_else(
-        || format!("selection-{}", backing.0),
-        |context| context.package_namespace(backing),
-    );
+    let kept = writer.roundtrip.and_then(|context| context.package(owner));
+    let (backing, namespace) = match kept {
+        Some(package) => package,
+        None => {
+            let backing = writer
+                .drawing
+                .id_counters
+                .allocate_preservation_record_id()?;
+            let namespace = writer.roundtrip.map_or_else(
+                || format!("selection-{}", backing.0),
+                |context| context.package_namespace(backing),
+            );
+            (backing, namespace)
+        }
+    };
     let document = writer.document;
     let request_for = |roots: &[&EntityType]| -> Result<CaptureRequest, Error> {
         let mut request = CaptureRequest::new(
@@ -110,37 +117,34 @@ pub(super) fn capture_group(
         }
         match DocumentSelection::capture(document, &request_for(&roots)?) {
             Ok(captured) => break captured.selection,
-            // Content capture cannot carry (an attachment, a mode) keeps only
-            // the roots it belongs to out: they convert on their own, with the
-            // reason as a loss.
-            Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
+            // What capture cannot carry (an attachment, a mode, a layer without
+            // a handle) keeps only the roots it belongs to out: they convert
+            // on their own, with the reason as a loss.
+            Err(e) => {
                 let source = e.source.map(|k| k.handle);
-                let own = roots
-                    .iter()
-                    .position(|r| Some(r.common().handle) == source);
+                let own = roots.iter().position(|r| Some(r.common().handle) == source);
                 let refused: Vec<(usize, SelectionError)> = match own {
                     Some(i) => vec![(i, e)],
                     // A record the roots depend on (a style, a dictionary):
                     // every root whose own capture is refused stays out, each
-                    // with the reason its own capture gives.
-                    None if !swept => {
-                        swept = true;
+                    // with the reason its own capture gives. Roots that only
+                    // refuse each other all stay out.
+                    None => {
                         let mut refused = Vec::new();
-                        for (i, root) in roots.iter().enumerate() {
-                            let alone =
-                                DocumentSelection::capture(document, &request_for(&[*root])?);
-                            if let Err(alone) = alone {
-                                if alone.kind == SelectionErrorKind::UnsupportedContent {
+                        if !swept {
+                            swept = true;
+                            for (i, root) in roots.iter().enumerate() {
+                                let alone = request_for(&[*root])?;
+                                if let Err(alone) = DocumentSelection::capture(document, &alone) {
                                     refused.push((i, alone));
                                 }
                             }
                         }
                         if refused.is_empty() {
-                            return Err(error(e));
+                            refused = (0..roots.len()).map(|i| (i, e.clone())).collect();
                         }
                         refused
                     }
-                    None => return Err(error(e)),
                 };
                 for (i, e) in refused.into_iter().rev() {
                     let root = roots.remove(i);
@@ -148,11 +152,9 @@ pub(super) fn capture_group(
                     let dependency = e
                         .source
                         .filter(|key| key.handle != handle)
-                        .map(|key| {
-                            format!(" (dependency {:?} {:X})", key.kind, key.handle.value())
-                        })
+                        .map(|key| format!(" (dependency {:?} {:X})", key.kind, key.handle.value()))
                         .unwrap_or_default();
-                    writer.losses.located_loss(
+                    writer.uncaptured.insert(
                         handle,
                         format!(
                             "{} not preserved{dependency}: {}",
@@ -162,7 +164,6 @@ pub(super) fn capture_group(
                     );
                 }
             }
-            Err(e) => return Err(error(e)),
         }
     };
     let (version, bytes) = selection_storage::encode_versioned(&selection).map_err(error)?;
@@ -198,7 +199,7 @@ pub(super) fn capture_group(
         let common = entity.common();
         let layer_id = *writer
             .layers
-            .get(&common.layer.to_ascii_lowercase())
+            .get(&name_key(&common.layer))
             .ok_or_else(|| error("source layer did not convert"))?;
         let id = writer.entity_id(common.handle)?;
         let (record_id, bindings) = writer.preserved_identity(common.handle)?;
@@ -222,7 +223,11 @@ pub(super) fn capture_group(
             .iter()
             .filter(|e| e.source.is_none_or(|key| reachable.contains(&key)))
         {
-            if evidence.code == CaptureEvidenceCode::ResolvedSourceDefault {
+            // The drawing names its unit, also when that is none.
+            if matches!(
+                evidence.code,
+                CaptureEvidenceCode::ResolvedSourceDefault | CaptureEvidenceCode::UnknownUnits
+            ) {
                 continue;
             }
             if evidence.code == CaptureEvidenceCode::MissingDependency {
@@ -265,6 +270,7 @@ pub(super) fn capture_group(
             }),
         );
     }
+    writer.packages.insert(owner, (backing, namespace.clone()));
     let preservation = writer
         .drawing
         .preservation
@@ -435,7 +441,7 @@ pub(super) fn restore(
             return Err(error("retained root requires a local block definition"));
         }
         if let Some(context) = context.as_deref_mut() {
-            context.remember_block(record.handle, block.id);
+            context.remember_block(record, block.id);
         }
         scopes.push((Owner::Block(record.handle), &block.entities));
     }
@@ -560,6 +566,7 @@ pub(super) fn restore(
                 blocked.push((opaque, record, pattern, reason, owner, following));
             } else if let Some(context) = context.as_deref_mut() {
                 context.remember_preserved(handles[&opaque.id], record);
+                context.remember_package(owner, id, selections[&id].namespace());
             }
         }
     }
@@ -652,7 +659,7 @@ fn restore_one(
         appearance_in(&appearance.appearance, names, &mut current, losses);
         current.linetype_scale = appearance.line_pattern_scale;
     }
-    let linetype = match current.linetype.to_ascii_lowercase().as_str() {
+    let linetype = match name_key(&current.linetype).as_str() {
         "" | "bylayer" => RootLineType::ByLayer,
         "byblock" => RootLineType::ByBlock,
         _ => {
@@ -692,7 +699,7 @@ fn restore_one(
         };
         resources.insert(r.key, ResourceAction::Create { name });
     }
-    let roots = vec![RootReconstruction {
+    let root = RootReconstruction {
         root,
         transform: SelectionPlacement::Identity,
         order,
@@ -704,40 +711,15 @@ fn restore_one(
             transparency: Some(current.transparency),
             invisible: Some(!opaque.visible),
         },
-    }];
-    let outcome = match owner {
-        Owner::Model => selection.reconstruct_available(
-            document,
-            &ReconstructionRequest {
-                model_space: document.header.model_space_block_handle,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-        Owner::Paper(layout) => selection.reconstruct_paperspace(
-            document,
-            &PaperSpaceReconstructionRequest {
-                layout,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-        Owner::Block(block_record) => selection.reconstruct_in_block_definition(
-            document,
-            &BlockDefinitionReconstructionRequest {
-                block_record,
-                coordinates: CoordinatePolicy::DrawingCoordinates,
-                roots,
-                resources,
-                external: vec![],
-            },
-        ),
-    }
-    .map_err(error)?;
+    };
+    let destination = match owner {
+        Owner::Model => Destination::ModelSpace(document.header.model_space_block_handle),
+        Owner::Paper(layout) => Destination::PaperSpace(layout),
+        Owner::Block(record) => Destination::BlockDefinition(record),
+    };
+    let handle = names.identities.handle(identity::Domain::Entity, opaque.id);
+    let outcome = reconstruct::restore(selection, document, destination, handle, root, &resources)
+        .map_err(error)?;
     let entity = match &outcome.roots[0].status {
         RootReconstructionStatus::Applied { entity, .. } => *entity,
         RootReconstructionStatus::Blocked { reasons } => {

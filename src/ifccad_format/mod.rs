@@ -8,14 +8,16 @@
 //! native CAD picture blocks within a supported planar profile. Pictures
 //! outside that profile and semantics IFCX cannot hold are reported as losses.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::TAU;
+use std::rc::Rc;
 
 use acadrust::entities::{
     Arc, Block, BlockEnd, Circle, Ellipse, EntityCommon, Insert, Line, LwPolyline, LwVertex, Point,
     Polyline3D, Solid, Text, TextHorizontalAlignment, TextVerticalAlignment,
 };
-use acadrust::tables::BlockRecord;
+use acadrust::tables::{BlockRecord, Layer};
 use acadrust::types::{Color, Handle, LineWeight, Matrix3, Transparency, Vector2, Vector3};
 use acadrust::EntityType;
 use ifccad::text::{
@@ -32,6 +34,7 @@ use ifccad::{
 };
 
 use crate::{Document, Error, Format, Loss, Placement};
+use identity::Domain;
 
 mod annotation;
 mod annotation_attributes;
@@ -62,11 +65,16 @@ pub use external_sources::{
 };
 mod font;
 mod hatch;
+mod identity;
+mod ifcx_content;
+mod image;
 mod layout;
 mod leader;
 mod leader_graphics;
+mod mesh;
 mod multi_leader;
 mod plot_styles;
+mod records;
 mod spline;
 pub use spline::SplineExchangeTarget;
 mod table;
@@ -79,6 +87,9 @@ mod text;
 // Custom document properties that carry an IFCX file's identity through
 // editing, so a drawing read from IFCX is written back as the same drawing.
 const HEADER_ID: &str = "IFCX id";
+const FIRST_DATA_VERSION: &str = "0.1.0";
+/// The author IFCX asks for when the document names none.
+const NO_AUTHOR: &str = "OpenCAD";
 const DATA_VERSION: &str = "IFCX data version";
 const DRAWING_ID: &str = "IFCX drawing id";
 
@@ -92,7 +103,7 @@ const TEMPLATE: &str = r#"{
     "author": "OpenCAD",
     "timestamp": "1970-01-01T00:00:00Z"
   },
-  "imports": [{ "uri": "urn:example:ifccad:0.15.0" }],
+  "imports": [{ "uri": "urn:example:ifccad:0.16.0" }],
   "schemas": {},
   "data": [
     {
@@ -111,7 +122,7 @@ const TEMPLATE: &str = r#"{
           "nextLayoutId": 2,
           "nextLinePatternId": 1,
           "nextExternalSourceId": 1,
-          "profileVersion": "0.15.0",
+          "profileVersion": "0.16.0",
           "nextUcsId": 1,
           "nextModelWindowId": 1
         }
@@ -174,6 +185,9 @@ pub struct IfccadImportOutcome {
     pub document: Document,
     /// Conversion diagnostics, including content loss and retained-picture numerical observations.
     pub losses: Vec<Loss>,
+    /// What reads otherwise without anything being gone, such as a rounded
+    /// last digit.
+    pub remarks: Vec<Loss>,
     /// Source IFCCAD entity IDs mapped to handles in `document`.
     ///
     /// Includes converted entities in Model, Paper and block definitions.
@@ -190,12 +204,29 @@ pub struct IfccadExportOutcome {
     pub drawing: IfccadDocument,
     /// Conversion diagnostics, including content loss and retained-picture numerical observations.
     pub losses: Vec<Loss>,
+    /// What reads otherwise without anything being gone: a rounded last
+    /// digit, or a size every program computes again.
+    pub remarks: Vec<Loss>,
     /// Source CAD handles mapped to entity IDs in `drawing`.
     ///
     /// Includes converted entities in Model, Paper and block definitions.
     /// Omitted entities and CAD helpers encoded as dimension-picture parts have
     /// no entry. A block member is mapped once, not per insert occurrence.
     pub entity_ids: BTreeMap<Handle, u64>,
+    /// What `drawing` holds as CAD records, for want of a form in IFCCAD that
+    /// says all of it: a remark, not a loss.
+    pub cad_records: Vec<IfccadCadRecord>,
+}
+
+/// An object that is safe in the drawing, but that only a CAD program can read
+/// whole because IFCCAD has no form for it or for part of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IfccadCadRecord {
+    pub handle: Handle,
+    /// Its name in CAD, such as `WIPEOUT`.
+    pub kind: String,
+    /// Why this one does not fit, when IFCCAD does have a form for its kind.
+    pub reason: Option<String>,
 }
 
 impl Format for Ifccad {
@@ -307,6 +338,7 @@ impl Ifccad {
     ) -> Result<(IfccadImportOutcome, IfccadRoundtripContext), Error> {
         let mut context = IfccadRoundtripContext::new(drawing);
         let imported = self.import_ifccad_inner(drawing, Some(&mut context))?;
+        context.remember_name(&imported.document);
         Ok((imported, context))
     }
 
@@ -326,103 +358,19 @@ impl Ifccad {
         if !retains_file_metadata {
             file_sources::diagnose_cad_metadata_loss(drawing, &mut losses)?;
         }
-        #[cfg(feature = "mline-pilot")]
-        let (mut document, polyline_children) = polyline_supplement::new_import_document(drawing)?;
-        #[cfg(not(feature = "mline-pilot"))]
-        let mut document = Document::new();
-        document.header.insertion_units = unit_code(&drawing.length_unit);
-        document.header.plotstyle_mode =
-            drawing.plot_style_mode == IfccadPlotStyleMode::ColorDependent;
-        document.header.xclip_frame = match drawing.instance_clip_frame {
-            ifccad::IfccadClipFrameMode::Hidden => 0,
-            ifccad::IfccadClipFrameMode::DisplayAndPlot => 1,
-            ifccad::IfccadClipFrameMode::DisplayOnly => 2,
-        };
-        document.header.attribute_visibility = match drawing.attribute_visibility {
-            ifccad::IfccadAttributeVisibility::Normal => 1,
-            ifccad::IfccadAttributeVisibility::HideAll => 0,
-            ifccad::IfccadAttributeVisibility::ShowAll => 2,
-        };
-        let info = &mut document.summary_info;
-        set(
-            &mut info.custom_properties,
-            HEADER_ID,
-            drawing.header.id.clone(),
-        );
-        set(
-            &mut info.custom_properties,
-            DATA_VERSION,
-            drawing.header.data_version.clone(),
-        );
-        set(
-            &mut info.custom_properties,
-            DRAWING_ID,
-            drawing.drawing_id.to_string(),
-        );
-        if info.author.is_empty() {
-            info.author = drawing.header.author.clone();
-        }
-
-        let mut names = Names {
-            file_sources: drawing.external_sources.clone(),
-            ..Default::default()
-        };
-        xref::sources_in(drawing, &mut document, &mut names, &mut losses)?;
-        ifc_xref::add_blocks(drawing, &mut document, &mut names, retains_file_metadata)?;
-        #[cfg(feature = "mline-pilot")]
-        if let Some(context) = context.as_deref_mut() {
-            context.remember_external_sources(drawing, &document, &names);
-        }
-        annotation::read_scales(drawing, &mut document, &mut names);
-        annotation_views::import(drawing, &mut document, &mut names)?;
-        tables::read(drawing, &mut document, &mut names, &mut losses)?;
-        table_resources::allocate(drawing, &mut document, &mut names);
-
-        // Every definition exists before any member is converted, so inserts
-        // of blocks defined later in the file resolve.
-        let mut members = Vec::new();
-        for block in &drawing.blocks {
-            let mut record = BlockRecord::new(block.name.clone());
-            if record.is_model_space()
-                || record.is_paper_space()
-                || document.block_records.get(&block.name).is_some()
-            {
-                losses.note(format!("block {}", block.name));
-                continue;
-            }
-            record.description = block.description.clone();
-            record.flags.anonymous = block.anonymous;
-            record.explodable = block.explodable;
-            record.scale_uniformly = block.uniform_scaling;
-            record.base_point = vector(block.base_point);
-            record.units = unit_code(&block.insertion_unit);
-            record.handle = document.allocate_handle();
-            record.block_entity_handle = document.allocate_handle();
-            record.block_end_handle = document.allocate_handle();
-            let mut start = Block::new(block.name.clone(), record.base_point);
-            start.description = block.description.clone();
-            start.common.handle = record.block_entity_handle;
-            start.common.owner_handle = record.handle;
-            let mut end = BlockEnd::new();
-            end.common.handle = record.block_end_handle;
-            end.common.owner_handle = record.handle;
-            annotation::import_definition(
-                block.annotation,
-                record.handle,
-                &mut document,
-                &mut losses,
-            )?;
-            names.blocks.insert(block.id, block.name.clone());
-            members.push((record.handle, &block.entities));
-            document.block_records.add(record)?;
-            document.add_entity(EntityType::Block(start))?;
-            document.add_entity(EntityType::BlockEnd(end))?;
-        }
-        leader::prepare_none_arrow(drawing, &mut document)?;
-        dimension::read_styles(drawing, &mut document, &mut names, &mut losses)?;
-        multi_leader::import_styles(drawing, &mut document, &mut names)?;
-        table_style::import_styles(drawing, &mut document, &mut names)?;
-        let papers = layout::read(drawing, &mut document, &mut losses)?;
+        let Structure {
+            mut document,
+            mut names,
+            blocks,
+            papers,
+            #[cfg(feature = "mline-pilot")]
+            polyline_children,
+        } = structure_in(
+            drawing,
+            #[cfg(feature = "mline-pilot")]
+            context.as_deref_mut(),
+            &mut losses,
+        )?;
         let mut sheets: Vec<&IfccadPaperLayout> = drawing.paper_layouts.iter().collect();
         sheets.sort_by_key(|paper| paper.tab_index);
         let sheets: Vec<_> = papers
@@ -435,7 +383,7 @@ impl Ifccad {
         let paper_entities = sheets
             .iter()
             .map(|(owner, paper)| (*owner, &paper.entities));
-        for (owner, entities) in members.into_iter().chain(paper_entities).chain([model]) {
+        for (owner, entities) in blocks.into_iter().chain(paper_entities).chain([model]) {
             for entity in entities {
                 #[cfg(feature = "mline-pilot")]
                 if entity.as_opaque().is_some() {
@@ -534,9 +482,20 @@ impl Ifccad {
             polyline_children,
         )?;
         plot_styles::assignments_in(drawing, &mut document, &names, &handles, &mut losses)?;
+        let placed = records::Placed {
+            names: &names,
+            entities: &handles,
+            sheets: sheets
+                .iter()
+                .map(|(owner, paper)| (paper.id, *owner))
+                .collect(),
+        };
+        records::import(drawing, &mut document, &placed, &mut losses)?;
+        let (losses, remarks) = losses.into_parts();
         Ok(IfccadImportOutcome {
             document,
-            losses: losses.into_vec(),
+            losses,
+            remarks,
             entity_handles: handles.into_iter().collect(),
         })
     }
@@ -545,7 +504,9 @@ impl Ifccad {
     ///
     /// Uses the same mapping, rounding and loss reporting as [`Format::write`],
     /// without encoding and reparsing the result. Entity associations refer to
-    /// this conversion's output; IDs are not promised stable across conversions.
+    /// this conversion's output. An object's ID is its CAD handle, unless a
+    /// [round-trip context](IfccadRoundtripContext) knows it by another one or
+    /// the handle is not unique.
     /// Encode the result with [`ifccad::encode_ifccad_document`] when IFCX JSON
     /// bytes are needed.
     ///
@@ -593,28 +554,24 @@ impl Ifccad {
         document: &Document,
         #[cfg(feature = "mline-pilot")] mut context: Option<&mut IfccadRoundtripContext>,
     ) -> Result<IfccadExportOutcome, Error> {
-        let mut drawing =
-            load_ifccad_bytes(TEMPLATE.as_bytes(), Default::default())?.into_document();
-        let info = &document.summary_info;
-        let get = |name: &str| {
-            info.custom_properties
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
-        };
-        drawing.header = IfccadHeader {
-            id: get(HEADER_ID).unwrap_or_else(|| "opencad-drawing".to_string()),
-            data_version: get(DATA_VERSION).unwrap_or_else(|| "0.1.0".to_string()),
-            author: match info.author.as_str() {
-                "" => "OpenCAD".to_string(),
-                author => author.to_string(),
-            },
-            timestamp: rfc3339(now_seconds()),
-        };
-        drawing.drawing_id = get(DRAWING_ID).and_then(|id| id.parse().ok()).unwrap_or(1);
+        #[cfg(feature = "mline-pilot")]
+        let given = document;
+        // What IFCCAD has no word for hangs on a handle.
+        let mut numbered = Cow::Borrowed(document);
+        if lacks_handles(document) {
+            numbered.to_mut().assign_table_entry_handles();
+        }
+        let document = &*numbered;
+        #[cfg(feature = "mline-pilot")]
+        let identities = context.as_deref().map(|context| context.identities());
+        #[cfg(not(feature = "mline-pilot"))]
+        let identities: Option<&identity::Identities> = None;
+        let identities = Rc::new(identities.cloned().unwrap_or_default().unique_in(document));
+        let mut drawing = first_drawing(document, &identities)?;
         #[cfg(feature = "mline-pilot")]
         if let Some(context) = context.as_deref() {
             context.reserve_ids(document, &mut drawing)?;
+            identity::raise_counters(document, &mut drawing.id_counters);
         }
         drawing.length_unit = unit_name(document.header.insertion_units);
         drawing.instance_clip_frame = match document.header.xclip_frame {
@@ -661,7 +618,14 @@ impl Ifccad {
             model_window_handles: HashMap::new(),
             document,
             drawing,
+            identities,
+            omitted: Vec::new(),
+            refused: HashMap::new(),
+            partial: Default::default(),
+            data_tables: HashMap::new(),
+            cad_records: Vec::new(),
             losses: Losses::default(),
+            block_losses: Losses::default(),
             layers: HashMap::new(),
             line_patterns: HashMap::new(),
             styles: HashMap::new(),
@@ -672,7 +636,15 @@ impl Ifccad {
             block_ids: HashMap::new(),
             entity_ids: HashMap::new(),
             hatch_sources: HashMap::new(),
+            hatch_sources_kept: Vec::new(),
+            #[cfg(feature = "mline-pilot")]
+            uncaptured: HashMap::new(),
+            #[cfg(feature = "mline-pilot")]
+            packages: HashMap::new(),
             viewport_clips: HashMap::new(),
+            picture_blocks: HashMap::new(),
+            pictures_kept: Vec::new(),
+            fields: HashSet::new(),
             layout_ids: HashMap::new(),
             ucs_ids: HashMap::new(),
             dim_styles: HashMap::new(),
@@ -704,25 +676,42 @@ impl Ifccad {
         )?;
         #[cfg(not(feature = "mline-pilot"))]
         let model_entities = document.model_space_entities();
-        for entity in model_entities {
+        let path = format!(
+            "/cad/d{}/layout/{}",
+            writer.drawing.drawing_id, writer.drawing.model.id
+        );
+        for (position, entity) in model_entities.into_iter().enumerate() {
             #[cfg(feature = "mline-pilot")]
             if let Some(root) = opaque.remove(&entity.common().handle) {
                 writer.drawing.model.entities.push(root);
                 continue;
             }
-            if let Some(entity) = writer.entity(entity)? {
+            if let Some(entity) = writer.member(entity, &path, position)? {
                 writer.drawing.model.entities.push(entity);
             }
         }
-        // Named blocks are kept even when nothing inserts them; anonymous ones
-        // only exist for what refers to them.
+        let referred = records::references(document);
         for record in document.block_records.iter() {
-            if !record.is_anonymous() {
+            if !record.is_anonymous() || referred.contains(&record.handle) {
                 writer.block(&record.name)?;
             }
         }
         layout::write(&mut writer)?;
+        // The picture of a dimension or table goes with it. Any other block
+        // without a name is kept, also when nothing is known to insert it.
+        for may_be_picture in [false, true] {
+            let pictures = writer.pictures();
+            for record in document.block_records.iter() {
+                let name = name_key(&record.name);
+                let is_picture = name.starts_with("*d") || name.starts_with("*t");
+                if is_picture == may_be_picture && !pictures.contains(&name) {
+                    writer.block(&record.name)?;
+                }
+            }
+        }
         layout::link_clips(&mut writer);
+        attributes::finish_export(&mut writer);
+        leader::link_export(&mut writer);
         let ids = &writer.entity_ids;
         let sources = &writer.hatch_sources;
         let drawing = &mut writer.drawing;
@@ -732,7 +721,7 @@ impl Ifccad {
             .iter_mut()
             .map(|paper| &mut paper.entities);
         for entities in scopes.chain(papers).chain([&mut drawing.model.entities]) {
-            link_hatches(entities, ids, sources);
+            link_hatches(entities, ids, sources, &mut writer.hatch_sources_kept);
             dimension::link_associations(
                 entities,
                 ids,
@@ -742,27 +731,34 @@ impl Ifccad {
         }
         ifc_anchors::export(&mut writer)?;
 
-        leader::link_export(&mut writer)?;
-        annotation_hatch::export_all(&mut writer)?;
-        annotation_policy::export(&mut writer)?;
-        attributes::finish_export(&mut writer)?;
+        annotation_hatch::export_all(&mut writer);
+        annotation_policy::export(&mut writer);
         table::finish_export(&mut writer);
         table_resources::bind_export(&mut writer);
+        table_style::check_templates(&mut writer);
         #[cfg(feature = "mline-pilot")]
         if let Some(context) = context.as_deref() {
             context.emit(&mut writer)?;
         }
         plot_styles::assignments_out(&mut writer);
-        xref::diagnose_dependency_losses(&mut writer);
+        let block_losses = std::mem::take(&mut writer.block_losses);
+        writer.losses.merge(block_losses);
+        records::export(&mut writer)?;
+        writer.drawing.sort_by_id();
+        records::export_stored(&mut writer);
+        records::export_partial(&mut writer);
         ifccad::validate_ifccad_document(&writer.drawing)?;
         #[cfg(feature = "mline-pilot")]
         let saved = context
             .as_deref()
-            .map(|_| selection_preservation::SavedIdentities::from_writer(&writer));
+            .map(|_| selection_preservation::SavedIdentities::from_writer(&writer, given));
+        let (losses, remarks) = writer.losses.into_parts();
         let outcome = IfccadExportOutcome {
             drawing: writer.drawing,
-            losses: writer.losses.into_vec(),
+            losses,
+            remarks,
             entity_ids: writer.entity_ids.into_iter().collect(),
+            cad_records: writer.cad_records,
         };
         #[cfg(feature = "mline-pilot")]
         if let (Some(context), Some(saved)) = (context.take(), saved) {
@@ -772,12 +768,218 @@ impl Ifccad {
     }
 }
 
+/// A name in the drawing as a key. CAD takes names that differ in the case of
+/// a letter for the same one, an `Ä` as much as an `A`.
+fn name_key(name: &str) -> String {
+    match name.is_ascii() {
+        true => name.to_ascii_lowercase(),
+        false => acadrust::tables::normalize_name(name).to_ascii_lowercase(),
+    }
+}
+
+/// Whether a command, or a file from before handles, made a table entry
+/// without one.
+fn lacks_handles(document: &Document) -> bool {
+    fn lacks<T: acadrust::tables::TableEntry>(table: &acadrust::tables::Table<T>) -> bool {
+        table.iter().any(|entry| entry.handle().is_null())
+    }
+    lacks(&document.layers)
+        || lacks(&document.line_types)
+        || lacks(&document.text_styles)
+        || lacks(&document.dim_styles)
+        || lacks(&document.app_ids)
+        || lacks(&document.views)
+        || lacks(&document.vports)
+        || lacks(&document.ucss)
+        || lacks(&document.block_records)
+}
+
+/// The empty drawing a first export of `document` starts from: what it is
+/// called, and the numbers its ids go on from.
+fn first_drawing(
+    document: &Document,
+    identities: &identity::Identities,
+) -> Result<IfccadDocument, Error> {
+    let mut drawing = load_ifccad_bytes(TEMPLATE.as_bytes(), Default::default())?.into_document();
+    let info = &document.summary_info;
+    let get = |name: &str| {
+        info.custom_properties
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    drawing.header = IfccadHeader {
+        id: get(HEADER_ID).unwrap_or_else(|| header_id(document)),
+        data_version: get(DATA_VERSION).unwrap_or_else(|| FIRST_DATA_VERSION.to_string()),
+        author: match info.author.as_str() {
+            "" => NO_AUTHOR.to_string(),
+            author => author.to_string(),
+        },
+        timestamp: rfc3339(now_seconds()),
+    };
+    drawing.drawing_id = get(DRAWING_ID)
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| identity::drawing_id(document));
+    identity::raise_counters(document, &mut drawing.id_counters);
+    let model = layout::layout_handle(document, document.header.model_space_block_handle);
+    if let Some(model) = model.and_then(|model| identities.id(Domain::Layout, model)) {
+        drawing.model.id = model;
+    }
+    Ok(drawing)
+}
+
+/// The IFCX id of a document that was not read from IFCX.
+fn header_id(document: &Document) -> String {
+    ifccad::normalize_ifccad_fingerprint_guid(&document.header.fingerprint_guid)
+        .unwrap_or_else(|| "opencad-drawing".to_string())
+}
+
+/// A drawing's document before its entities: settings, tables, styles, empty
+/// blocks and sheets.
+struct Structure<'a> {
+    document: Document,
+    names: Names,
+    /// The members of each block, by the block record to own them.
+    blocks: Vec<(Handle, &'a Vec<IfccadEntity>)>,
+    /// The block records of the sheets, in tab order.
+    papers: Vec<Handle>,
+    #[cfg(feature = "mline-pilot")]
+    polyline_children: polyline_supplement::ImportChildren,
+}
+
+fn structure_in<'a>(
+    drawing: &'a IfccadDocument,
+    #[cfg(feature = "mline-pilot")] context: Option<&mut IfccadRoundtripContext>,
+    losses: &mut Losses,
+) -> Result<Structure<'a>, Error> {
+    #[cfg(feature = "mline-pilot")]
+    let retains_file_metadata = context.is_some();
+    #[cfg(not(feature = "mline-pilot"))]
+    let retains_file_metadata = false;
+    let identities = identity::Identities::plan(drawing);
+    let mut document = identities.new_document(drawing);
+    #[cfg(feature = "mline-pilot")]
+    let polyline_children = polyline_supplement::reserve_children(drawing, &mut document)?;
+    records::import_header(drawing, &mut document)?;
+    document.header.insertion_units = unit_code(&drawing.length_unit);
+    document.header.plotstyle_mode = drawing.plot_style_mode == IfccadPlotStyleMode::ColorDependent;
+    document.header.xclip_frame = match drawing.instance_clip_frame {
+        ifccad::IfccadClipFrameMode::Hidden => 0,
+        ifccad::IfccadClipFrameMode::DisplayAndPlot => 1,
+        ifccad::IfccadClipFrameMode::DisplayOnly => 2,
+    };
+    document.header.attribute_visibility = match drawing.attribute_visibility {
+        ifccad::IfccadAttributeVisibility::Normal => 1,
+        ifccad::IfccadAttributeVisibility::HideAll => 0,
+        ifccad::IfccadAttributeVisibility::ShowAll => 2,
+    };
+    let derived = [
+        (HEADER_ID, header_id(&document), drawing.header.id.clone()),
+        (
+            DATA_VERSION,
+            FIRST_DATA_VERSION.to_string(),
+            drawing.header.data_version.clone(),
+        ),
+        (
+            DRAWING_ID,
+            identity::drawing_id(&document).to_string(),
+            drawing.drawing_id.to_string(),
+        ),
+    ];
+    // A drawing without a fingerprint gets a creation date at its first save,
+    // so the number derived from the two would then be another one.
+    let settled = identity::has_identity(&document);
+    let info = &mut document.summary_info;
+    for (name, derived, given) in derived {
+        if given != derived || (name == DRAWING_ID && !settled) {
+            set(&mut info.custom_properties, name, given);
+        }
+    }
+    if info.author.is_empty() && drawing.header.author != NO_AUTHOR {
+        info.author = drawing.header.author.clone();
+    }
+
+    let mut names = Names {
+        identities,
+        file_sources: drawing.external_sources.clone(),
+        ..Default::default()
+    };
+    xref::sources_in(drawing, &mut document, &mut names, losses)?;
+    ifc_xref::add_blocks(drawing, &mut document, &mut names, retains_file_metadata)?;
+    #[cfg(feature = "mline-pilot")]
+    if let Some(context) = context {
+        context.remember_external_sources(drawing, &document, &names);
+    }
+    annotation::read_scales(drawing, &mut document, &mut names);
+    annotation_views::import(drawing, &mut document, &mut names)?;
+    tables::read(drawing, &mut document, &mut names, losses)?;
+    table_resources::allocate(drawing, &mut document, &mut names);
+
+    // Every definition exists before any member is converted, so inserts
+    // of blocks defined later in the file resolve.
+    let mut blocks = Vec::new();
+    for block in &drawing.blocks {
+        let mut record = BlockRecord::new(block.name.clone());
+        if record.is_model_space()
+            || record.is_paper_space()
+            || document.block_records.get(&block.name).is_some()
+        {
+            losses.note(format!("block {}", block.name));
+            continue;
+        }
+        record.description = block.description.clone();
+        record.flags.anonymous = block.anonymous;
+        record.explodable = block.explodable;
+        record.scale_uniformly = block.uniform_scaling;
+        record.base_point = vector(block.base_point);
+        record.units = unit_code(&block.insertion_unit);
+        record.flags.has_attributes = (block.entities.iter())
+            .filter_map(IfccadEntity::as_native)
+            .any(|entity| matches!(entity.kind, IfccadEntityKind::AttributeDefinition(_)));
+        record.handle =
+            names
+                .identities
+                .place(&mut document, identity::Domain::Block, block.id, None);
+        let name = format!("{}{}", identity::BLOCK, block.name);
+        record.block_entity_handle =
+            (names.identities).own(&mut document, &format!("{name}/BLOCK"));
+        record.block_end_handle = (names.identities).own(&mut document, &format!("{name}/ENDBLK"));
+        let mut start = Block::new(block.name.clone(), record.base_point);
+        start.description = block.description.clone();
+        start.common.handle = record.block_entity_handle;
+        start.common.owner_handle = record.handle;
+        let mut end = BlockEnd::new();
+        end.common.handle = record.block_end_handle;
+        end.common.owner_handle = record.handle;
+        annotation::import_definition(block.annotation, record.handle, &mut document, losses)?;
+        names.blocks.insert(block.id, block.name.clone());
+        blocks.push((record.handle, &block.entities));
+        document.block_records.add(record)?;
+        document.add_entity(EntityType::Block(start))?;
+        document.add_entity(EntityType::BlockEnd(end))?;
+    }
+    leader::prepare_none_arrow(drawing, &mut document)?;
+    dimension::read_styles(drawing, &mut document, &mut names, losses)?;
+    multi_leader::import_styles(drawing, &mut document, &mut names)?;
+    table_style::import_styles(drawing, &mut document, &mut names)?;
+    let papers = layout::read(drawing, &mut document, &names.identities, losses)?;
+    Ok(Structure {
+        document,
+        names,
+        blocks,
+        papers,
+        #[cfg(feature = "mline-pilot")]
+        polyline_children,
+    })
+}
+
 /// Point each hatch loop at its boundary source entities, the ones that are
 /// in the same scope and can bound a hatch.
 fn link_hatches(
     entities: &mut [IfccadEntity],
     ids: &HashMap<Handle, u64>,
     sources: &HashMap<u64, Vec<Vec<Handle>>>,
+    kept: &mut Vec<(u64, usize, Handle)>,
 ) {
     let eligible: std::collections::HashSet<u64> = entities
         .iter()
@@ -797,12 +999,14 @@ fn link_hatches(
         let Some(handles) = sources.get(id) else {
             continue;
         };
-        for (hatch_loop, handles) in hatch.loops.iter_mut().zip(handles) {
-            hatch_loop.source_entity_ids = handles
-                .iter()
-                .filter_map(|handle| ids.get(handle).copied())
-                .filter(|id| eligible.contains(id))
-                .collect();
+        for (index, (hatch_loop, handles)) in hatch.loops.iter_mut().zip(handles).enumerate() {
+            hatch_loop.source_entity_ids.clear();
+            for handle in handles {
+                match ids.get(handle).filter(|id| eligible.contains(id)) {
+                    Some(source) => hatch_loop.source_entity_ids.push(*source),
+                    None => kept.push((*id, index, *handle)),
+                }
+            }
         }
     }
 }
@@ -810,6 +1014,7 @@ fn link_hatches(
 /// Names of what IFCX refers to by id.
 #[derive(Default)]
 struct Names {
+    identities: identity::Identities,
     file_sources: Vec<ifccad::IfccadExternalSource>,
     external_sources: HashMap<
         (
@@ -844,6 +1049,7 @@ struct Names {
     style_handles: HashMap<IfccadTextStyleId, Handle>,
     symbols: HashMap<IfccadExternalSourceId, Handle>,
     blocks: HashMap<u64, String>,
+    ucs: HashMap<IfccadUcsId, String>,
 }
 
 fn add_in(
@@ -874,6 +1080,10 @@ fn add_in(
         IfccadEntityKind::MultiLeader(source) => {
             Some(multi_leader::import(source, names, document, losses)?)
         }
+        IfccadEntityKind::Image(source) => Some(image::image_in(source, names)?),
+        IfccadEntityKind::Mesh(source) => {
+            Some(records::mesh_in(drawing, entity.id, source, losses))
+        }
         kind => entity_in(kind, names, losses),
     };
     let Some(mut converted) = converted else {
@@ -881,6 +1091,7 @@ fn add_in(
         return Ok(None);
     };
     let common = converted.common_mut();
+    common.handle = names.identities.handle(Domain::Entity, entity.id);
     common.owner_handle = owner;
     common.layer = names
         .layers
@@ -890,6 +1101,12 @@ fn add_in(
     appearance_in(&entity.appearance, names, common, losses);
     common.invisible = !entity.visible;
     common.linetype_scale = entity.line_pattern_scale;
+    if let EntityType::Polyline3D(polyline) = &mut converted {
+        let layer = &polyline.common.layer;
+        for vertex in &mut polyline.vertices {
+            vertex.layer.clone_from(layer);
+        }
+    }
     if let (IfccadEntityKind::Dimension(source), EntityType::Dimension(target)) =
         (&entity.kind, &mut converted)
     {
@@ -902,7 +1119,9 @@ fn add_in(
             document,
             names,
             losses,
-        )? {
+        )?
+        .or_else(|| records::picture_block(drawing, names, entity.id, None))
+        {
             target.base_mut().block_name = name;
         }
     }
@@ -922,6 +1141,10 @@ fn add_in(
                 target.block_name = name;
                 target.block_record_handle = Some(handle);
             }
+        } else if let Some(name) = records::picture_block(drawing, names, entity.id, None) {
+            let record = document.block_records.get(&name);
+            target.block_record_handle = record.map(|record| record.handle);
+            target.block_name = name;
         }
     }
     if let Some(picture) = picture {
@@ -973,7 +1196,19 @@ struct Writer<'a> {
     annotation_scales: HashMap<Handle, ifccad::IfccadAnnotationScaleId>,
     document: &'a Document,
     drawing: IfccadDocument,
+    identities: Rc<identity::Identities>,
+    /// Entities IFCCAD has no kind for.
+    omitted: Vec<records::Omitted>,
+    /// Why IFCCAD could not hold an object it has a kind for.
+    refused: HashMap<Handle, String>,
+    /// Entities IFCCAD holds, and what of each it does not.
+    partial: std::collections::BTreeMap<Handle, Vec<String>>,
+    data_tables: HashMap<ifccad::IfccadDataTableId, Handle>,
+    cad_records: Vec<IfccadCadRecord>,
     losses: Losses,
+    /// What is lost outside the values of the entity at hand, such as in a
+    /// block or a picture. No CAD record of that entity makes up for it.
+    block_losses: Losses,
     layers: HashMap<String, u64>,
     /// Line pattern ids by lower-case linetype name.
     line_patterns: HashMap<String, IfccadLinePatternId>,
@@ -988,8 +1223,21 @@ struct Writer<'a> {
     entity_ids: HashMap<Handle, u64>,
     /// Boundary source handles of each hatch loop, by hatch id.
     hatch_sources: HashMap<u64, Vec<Vec<Handle>>>,
+    /// The sources IFCCAD cannot name, by hatch id and loop.
+    hatch_sources_kept: Vec<(u64, usize, Handle)>,
+    /// Why an entity to be preserved is converted on its own instead.
+    #[cfg(feature = "mline-pilot")]
+    uncaptured: HashMap<Handle, String>,
+    #[cfg(feature = "mline-pilot")]
+    packages: selection_preservation::Packages,
     /// Clip boundary of each clipped viewport, by viewport handle.
     viewport_clips: HashMap<Handle, Handle>,
+    /// The entity each picture block belongs to, by lower-case block name.
+    picture_blocks: HashMap<String, Handle>,
+    /// The pictures IFCCAD cannot draw, and the entity each belongs to.
+    pictures_kept: Vec<(Handle, records::Picture)>,
+    /// The fields IFCCAD holds, with the attribute or table they belong to.
+    fields: HashSet<Handle>,
     /// Paper layout ids by LAYOUT object handle.
     layout_ids: HashMap<Handle, u64>,
     ucs_ids: HashMap<String, IfccadUcsId>,
@@ -1024,7 +1272,7 @@ impl Writer<'_> {
         let existing = self.roundtrip.and_then(|context| context.entity_id(handle));
         #[cfg(not(feature = "mline-pilot"))]
         let existing = None;
-        let id = match existing {
+        let id = match existing.or_else(|| self.identities.id(Domain::Entity, handle)) {
             Some(id) => id,
             None => self.drawing.id_counters.allocate_entity_id()?,
         };
@@ -1055,11 +1303,125 @@ impl Writer<'_> {
         ))
     }
 
+    /// The blocks that converted dimensions and tables are drawn by, which
+    /// IFCCAD holds as their picture.
+    fn pictures(&self) -> HashSet<String> {
+        let kept: HashSet<Handle> = (self.pictures_kept.iter())
+            .filter_map(|(_, picture)| match picture.saved {
+                records::Saved::Block { record, .. } => Some(record),
+                records::Saved::Commands(_) => None,
+            })
+            .collect();
+        let is_kept = |name: &str| {
+            let record = self.document.block_records.get(name);
+            record.is_some_and(|record| kept.contains(&record.handle))
+        };
+        (self.picture_blocks.iter())
+            .filter(|(name, entity)| self.entity_ids.contains_key(entity) && !is_kept(name))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// `entity` as a member of `owner`, the path of a layout or block. What
+    /// IFCCAD has no kind for, or cannot hold as it is, is left to the CAD
+    /// records: one entity never keeps a drawing from being saved.
+    fn member(
+        &mut self,
+        entity: &EntityType,
+        owner: &str,
+        position: usize,
+    ) -> Result<Option<IfccadEntity>, Error> {
+        let outer = std::mem::take(&mut self.losses);
+        let converted = self.entity(entity).unwrap_or_else(|reason| {
+            self.forget(entity);
+            self.refused
+                .insert(entity.common().handle, reason.to_string());
+            None
+        });
+        let mut losses = std::mem::replace(&mut self.losses, outer);
+        if converted.is_some() {
+            let handle = entity.common().handle;
+            let missed = losses.take_messages();
+            if !missed.is_empty() && self.identities.id(Domain::Entity, handle).is_some() {
+                self.partial.insert(handle, missed);
+            } else {
+                missed.into_iter().for_each(|what| self.losses.note(what));
+            }
+            self.losses.merge(losses);
+            #[cfg(feature = "mline-pilot")]
+            if let Some(reason) = self.uncaptured.remove(&entity.common().handle) {
+                self.losses.located_loss(entity.common().handle, reason);
+            }
+        } else {
+            self.omitted.push(records::Omitted {
+                handle: entity.common().handle,
+                owner: owner.to_owned(),
+                position,
+            });
+        }
+        Ok(converted)
+    }
+
+    /// Leave an entity that has its place in the drawing already to the CAD
+    /// records, as [`Self::member`] does at once.
+    fn leave_out(&mut self, handle: Handle, reason: String) {
+        let Some(id) = self.entity_ids.get(&handle).copied() else {
+            return;
+        };
+        if let Some(entity) = self.document.get_entity(handle) {
+            self.forget(entity);
+        }
+        let cad = format!("/cad/d{}", self.drawing.drawing_id);
+        let blocks = (self.drawing.blocks.iter_mut())
+            .map(|block| (format!("{cad}/block/{}", block.id), &mut block.entities));
+        let papers = (self.drawing.paper_layouts.iter_mut())
+            .map(|paper| (format!("{cad}/layout/{}", paper.id), &mut paper.entities));
+        let model = &mut self.drawing.model;
+        let model = (format!("{cad}/layout/{}", model.id), &mut model.entities);
+        for (owner, entities) in blocks.chain(papers).chain([model]) {
+            let Some(mut position) = entities.iter().position(|entity| entity.id() == id) else {
+                continue;
+            };
+            entities.remove(position);
+            let mut before: Vec<_> = (self.omitted.iter())
+                .filter(|omitted| omitted.owner == owner)
+                .map(|omitted| omitted.position)
+                .collect();
+            before.sort_unstable();
+            position += (before.into_iter()).fold(0, |passed, at| {
+                passed + usize::from(at <= position + passed)
+            });
+            self.omitted.push(records::Omitted {
+                handle,
+                owner,
+                position,
+            });
+            break;
+        }
+        self.hatch_sources_kept.retain(|(hatch, ..)| *hatch != id);
+        self.refused.insert(handle, reason);
+    }
+
+    /// Drop what a conversion that failed had registered.
+    fn forget(&mut self, entity: &EntityType) {
+        let handle = entity.common().handle;
+        self.entity_ids.remove(&handle);
+        self.dimension_sources.remove(&handle);
+        if let EntityType::Insert(insert) = entity {
+            for attribute in &insert.attributes {
+                self.entity_ids.remove(&attribute.common.handle);
+            }
+        }
+    }
+
     fn entity(&mut self, entity: &EntityType) -> Result<Option<IfccadEntity>, Error> {
         if !matches!(
             entity,
             EntityType::Leader(_) | EntityType::MultiLeader(_) | EntityType::Tolerance(_)
         ) {
+            if (entity.common().graphic_data.as_ref()).is_some_and(|data| records::draws(data)) {
+                return Err("drawing commands of its own".into());
+            }
             return self.entity_value(entity);
         }
         let owner = format!(
@@ -1076,10 +1438,6 @@ impl Writer<'_> {
     }
     fn entity_value(&mut self, entity: &EntityType) -> Result<Option<IfccadEntity>, Error> {
         let Some(mut kind) = self.kind(entity)? else {
-            // A hatch notes its own reason.
-            if !matches!(entity, EntityType::Hatch(_)) {
-                self.losses.note(entity.as_entity().entity_type());
-            }
             return Ok(None);
         };
         if let EntityType::Insert(insert) = entity {
@@ -1096,7 +1454,12 @@ impl Writer<'_> {
         if let (EntityType::Dimension(source), IfccadEntityKind::Dimension(target)) =
             (entity, &mut kind)
         {
-            target.graphics = dimension_graphics::capture(self, source, &target.placement)?;
+            // A picture is a block, which the record of the dimension lacks.
+            let own = std::mem::take(&mut self.losses);
+            let graphics = dimension_graphics::capture(self, source, &target.placement, None);
+            let picture = std::mem::replace(&mut self.losses, own);
+            self.block_losses.merge(picture);
+            target.graphics = graphics?;
         }
         annotation::export_entity(self, entity, &mut kind)?;
         annotation_leader::export(self, entity, &mut kind)?;
@@ -1107,42 +1470,40 @@ impl Writer<'_> {
             _ => None,
         };
         if let Some(picture) = picture {
-            // An unreadable saved picture is dropped, as for dimensions; the
-            // entity is still written.
-            *picture = match leader_graphics::capture(self, entity.common().graphic_data.as_deref())
-            {
-                Ok(captured) => captured,
-                Err(error) => {
-                    self.losses.note(format!(
-                        "{} saved picture dropped: {error}",
-                        entity.as_entity().entity_type()
-                    ));
+            let commands = entity.common().graphic_data.as_deref();
+            *picture = match (leader_graphics::capture(self, commands), commands) {
+                (Ok(captured), _) => captured,
+                (Err(reason), commands) => {
+                    let picture = records::Picture {
+                        saved: records::Saved::Commands(commands.unwrap_or_default().to_vec()),
+                        reason: reason.to_string(),
+                    };
+                    self.pictures_kept.push((entity.common().handle, picture));
                     None
                 }
             };
         }
-        annotation_dimension::export_entity(self, entity, &mut kind)?;
+        let own = std::mem::take(&mut self.losses);
+        let scales = annotation_dimension::export_entity(self, entity, &mut kind);
+        let pictures = std::mem::replace(&mut self.losses, own);
+        self.block_losses.merge(pictures);
+        scales?;
         file_sources::bind_entity_fonts(self, entity.common().handle, &mut kind)?;
         let common = entity.common();
-        let layer_id = match self.layers.get(&common.layer.to_ascii_lowercase()) {
+        // A table gets its cell resources once every entity is converted.
+        if !matches!(kind, IfccadEntityKind::Table(_)) {
+            let model = self.document.header.model_space_block_handle;
+            ifccad::validate_ifccad_entity_kind(
+                &self.drawing,
+                &kind,
+                common.owner_handle == model,
+            )?;
+        }
+        let layer_id = match self.layers.get(&name_key(&common.layer)) {
             Some(id) => *id,
-            None => {
-                if self
-                    .document
-                    .layers
-                    .get(&common.layer)
-                    .is_some_and(|layer| layer.flags.xref_dependent)
-                {
-                    self.losses.located_loss(
-                        common.handle,
-                        format!(
-                            "local entity uses external dependent layer {}",
-                            common.layer
-                        ),
-                    );
-                }
-                self.layers.get("0").copied().unwrap_or(0)
-            }
+            None if common.layer.is_empty() => self.layers.get("0").copied().unwrap_or(0),
+            // A name without a layer means a layer as every new one is.
+            None => tables::layer_out(self, &Layer::new(common.layer.clone()))?,
         };
         let id = self.entity_id(common.handle)?;
         if let EntityType::Hatch(hatch) = entity {
@@ -1163,7 +1524,7 @@ impl Writer<'_> {
             id,
             visible: !common.invisible,
             layer_id,
-            appearance: appearance_out(common, &self.line_patterns, &mut self.losses),
+            appearance: appearance_out(common, &self.line_patterns, &mut self.block_losses),
             line_pattern_scale: common.linetype_scale,
             kind,
         })))
@@ -1171,7 +1532,7 @@ impl Writer<'_> {
 
     /// The id of block `name`, converting its definition the first time.
     fn block(&mut self, name: &str) -> Result<Option<u64>, Error> {
-        let key = name.to_ascii_lowercase();
+        let key = name_key(name);
         if let Some(id) = self.blocks.get(&key) {
             return Ok(*id);
         }
@@ -1202,19 +1563,20 @@ impl Writer<'_> {
         // The id is known before the members convert, so a block that
         // (wrongly) inserts itself does not recurse forever.
         #[cfg(feature = "mline-pilot")]
-        let saved_id = self
-            .roundtrip
-            .and_then(|context| context.block_id(record.handle));
+        let saved_id = self.roundtrip.and_then(|context| context.block_id(record));
         #[cfg(not(feature = "mline-pilot"))]
         let saved_id = None;
-        let id = match saved_id {
+        let id = match saved_id.or_else(|| self.identities.id(Domain::Block, record.handle)) {
             Some(id) => id,
             None => self.drawing.id_counters.allocate_block_id()?,
         };
         self.blocks.insert(key.clone(), Some(id));
         #[cfg(feature = "mline-pilot")]
         self.block_ids.insert(record.handle, id);
+        let outer = std::mem::take(&mut self.losses);
         let converted = self.block_members(record, id);
+        let losses = std::mem::replace(&mut self.losses, outer);
+        self.block_losses.merge(losses);
         if converted.is_err() {
             // A block that did not convert keeps no id: a later use must
             // not refer to a definition that was never written.
@@ -1243,13 +1605,14 @@ impl Writer<'_> {
         } else {
             HashMap::new()
         };
-        for entity in members {
+        let path = format!("/cad/d{}/block/{id}", self.drawing.drawing_id);
+        for (position, entity) in members.into_iter().enumerate() {
             #[cfg(feature = "mline-pilot")]
             if let Some(root) = opaque.remove(&entity.common().handle) {
                 entities.push(root);
                 continue;
             }
-            if let Some(entity) = self.entity(entity)? {
+            if let Some(entity) = self.member(entity, &path, position)? {
                 entities.push(entity);
             }
         }
@@ -1344,8 +1707,6 @@ impl Writer<'_> {
                         .iter()
                         .any(|v| v.flags.bits() != 0 || v.curve_tangent != 0. || v.location.z != 0.)
                 {
-                    self.losses
-                        .note("classic POLYLINE fitted/mesh or nonplanar vertex detail");
                     return Ok(None);
                 }
                 self.losses.retained.push(Loss {handle:Some(polyline.common.handle),message:
@@ -1404,7 +1765,7 @@ impl Writer<'_> {
                     .map(|v| IfccadEntityKind::AttributeDefinition(Box::new(v))))
             }
             EntityType::Text(text) => {
-                let Some(&style_id) = self.styles.get(&text.style.to_ascii_lowercase()) else {
+                let Some(&style_id) = self.styles.get(&name_key(&text.style)) else {
                     return Ok(None);
                 };
                 let content = text::text_runs(&text.value);
@@ -1425,16 +1786,23 @@ impl Writer<'_> {
                         if length <= 0.0 {
                             return Ok(None);
                         }
-                        let layout = match text.horizontal_alignment {
-                            H::Aligned => TextLayout::Aligned {
-                                length,
-                                width_factor: text.width_factor,
-                            },
-                            _ => TextLayout::Fit {
-                                length,
-                                height: text.height,
-                            },
+                        let (layout, is_sized) = match text.horizontal_alignment {
+                            H::Aligned => {
+                                let width_factor = text.width_factor;
+                                let layout = TextLayout::Aligned {
+                                    length,
+                                    width_factor,
+                                };
+                                (layout, text.height != 1.0)
+                            }
+                            _ => {
+                                let height = text.height;
+                                (TextLayout::Fit { length, height }, text.width_factor != 1.0)
+                            }
                         };
+                        if is_sized {
+                            (self.losses).note("the size that a text between two points came to");
+                        }
                         (start, 0.0, dy.atan2(dx), layout)
                     }
                     H::Middle => (
@@ -1527,6 +1895,16 @@ impl Writer<'_> {
                     },
                 }
             }
+            EntityType::Mesh(mesh) => return Ok(mesh::mesh_out(mesh)),
+            EntityType::Face3D(face) => {
+                return Ok(
+                    mesh::face_out(face).map(|(mesh, _)| IfccadEntityKind::Mesh(Box::new(mesh)))
+                );
+            }
+            // One of a class of its own says more than IFCCAD has words for.
+            EntityType::RasterImage(image) if image.stored_class.is_none() => {
+                return Ok(image::image_out(self, image))
+            }
             _ => return Ok(None),
         }))
     }
@@ -1554,12 +1932,22 @@ impl Losses {
     fn retained_note(&mut self, note: Loss) {
         self.retained.push(note);
     }
+    /// What is lost so far, which someone else then answers for.
+    fn take_messages(&mut self) -> Vec<String> {
+        let content = std::mem::take(&mut self.content).into_keys();
+        let located = std::mem::take(&mut self.located).into_iter();
+        content.chain(located.map(|loss| loss.message)).collect()
+    }
 
     fn located_loss(&mut self, handle: Handle, message: String) {
         self.located.push(Loss {
             handle: (!handle.is_null()).then_some(handle),
             message,
         });
+    }
+    /// What IFCCAD does not hold of the object at `handle` travels beside it.
+    fn retract(&mut self, handle: Handle) {
+        self.located.retain(|loss| loss.handle != Some(handle));
     }
     fn merge(&mut self, other: Self) {
         for (what, count) in other.content {
@@ -1582,8 +1970,9 @@ impl Losses {
         }
     }
 
-    fn into_vec(self) -> Vec<Loss> {
-        self.content
+    /// The losses, and the remarks.
+    fn into_parts(self) -> (Vec<Loss>, Vec<Loss>) {
+        let losses = (self.content)
             .into_iter()
             .map(|(what, count)| Loss {
                 handle: None,
@@ -1593,8 +1982,8 @@ impl Losses {
                 },
             })
             .chain(self.located)
-            .chain(self.retained)
-            .collect()
+            .collect();
+        (losses, self.retained)
     }
 }
 
@@ -1927,7 +2316,7 @@ fn appearance_out(
             }
         },
     };
-    let line_pattern = match common.linetype.to_ascii_lowercase().as_str() {
+    let line_pattern = match name_key(&common.linetype).as_str() {
         "" | "bylayer" => IfccadMode::ByLayer,
         "byblock" => IfccadMode::ByBlock,
         name => match line_patterns.get(name) {
@@ -2285,9 +2674,10 @@ mod tests {
         a.merge(b);
         assert!(a.has_content_loss());
         assert_eq!(a.content_snapshot()["same"], 2);
-        let reports = a.into_vec();
-        assert_eq!(reports[0].message, "same: not converted (2×)");
-        assert_eq!(reports[1].message, "retained");
+        let (losses, remarks) = a.into_parts();
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].message, "same: not converted (2×)");
+        assert_eq!(remarks[0].message, "retained");
         let mut retained = Losses::default();
         retained.retained_note(crate::Loss {
             handle: None,

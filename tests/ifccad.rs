@@ -298,7 +298,10 @@ fn ifccad_fixture_reads_and_keeps_its_identity() {
         property(&document, "IFCX id").as_deref(),
         Some("ifccad-experimental-hello")
     );
-    assert_eq!(property(&document, "IFCX drawing id").as_deref(), Some("1"));
+    assert_eq!(
+        Ifccad.export_ifccad(&document).unwrap().drawing.drawing_id,
+        1
+    );
     assert_eq!(document.header.insertion_units, 5, "cm");
 
     let (bytes, losses) = Ifccad.write(&document).unwrap();

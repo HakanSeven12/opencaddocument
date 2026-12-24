@@ -1,4 +1,5 @@
 //! Complete saved-picture transfer. No renderer, source-index guessing or partial capture.
+use super::name_key;
 use crate::Error;
 use acadrust::io::dxf::code_page::LegacyEncoding;
 use acadrust::{CheckedProxyGraphicRecord, CheckedProxyGraphics};
@@ -19,10 +20,7 @@ pub(super) fn capture(
         .iter()
         .enumerate()
         .filter_map(|(index, layer)| {
-            let id = writer
-                .layers
-                .get(&layer.name.to_ascii_lowercase())
-                .copied()?;
+            let id = writer.layers.get(&name_key(&layer.name)).copied()?;
             Some(
                 u32::try_from(index)
                     .map(|index| (index, id))
@@ -41,7 +39,7 @@ pub(super) fn capture(
         .filter_map(|(index, pattern)| {
             let id = writer
                 .line_patterns
-                .get(&pattern.name.to_ascii_lowercase())
+                .get(&name_key(&pattern.name))
                 .copied()?;
             Some(
                 u32::try_from(index)

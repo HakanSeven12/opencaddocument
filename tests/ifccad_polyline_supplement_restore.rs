@@ -143,7 +143,7 @@ fn exact_guard_rejects_reorders_grips_and_other_geometry_edits() {
             ),
             "fault {fault}"
         );
-        assert!(!opened.losses.is_empty());
+        assert!(!opened.remarks.is_empty());
         let saved = Ifccad
             .export_ifccad_preserving(&opened.document, &mut context)
             .unwrap()

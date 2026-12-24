@@ -1,4 +1,5 @@
 //! Bounded named VIEW cameras referenced by annotation snapshots.
+use super::identity::Domain;
 use super::*;
 use acadrust::tables::View;
 use ifccad::*;
@@ -10,7 +11,7 @@ pub(super) fn import(
 ) -> Result<(), Error> {
     for source in &drawing.annotation_views {
         let mut v = View::new(&source.name);
-        v.handle = document.allocate_handle();
+        v.handle = (names.identities).place(document, Domain::AnnotationView, source.id.0, None);
         let c = &source.view;
         v.center = Vector3::new(c.center[0], c.center[1], 0.);
         v.target = vector(c.target);
@@ -33,7 +34,10 @@ pub(super) fn import(
 }
 pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     for v in writer.document.views.iter() {
-        let id = writer.drawing.id_counters.allocate_annotation_view_id()?;
+        let id = match writer.identities.id(Domain::AnnotationView, v.handle) {
+            Some(id) => IfccadAnnotationViewId(id),
+            None => writer.drawing.id_counters.allocate_annotation_view_id()?,
+        };
         let view = IfccadViewportView {
             center: [v.center.x, v.center.y],
             target: [v.target.x, v.target.y, v.target.z],
@@ -81,31 +85,6 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
                 width: v.width,
                 view,
             });
-        // Account for VIEW data outside this bounded camera contract.
-        let mut remainder = v.clone();
-        let default = View::new(&v.name);
-        remainder.handle = default.handle;
-        remainder.center = Vector3::new(default.center.x, default.center.y, v.center.z);
-        remainder.target = default.target;
-        remainder.direction = default.direction;
-        remainder.height = default.height;
-        remainder.width = default.width;
-        remainder.twist_angle = default.twist_angle;
-        remainder.perspective = default.perspective;
-        remainder.lens_length = default.lens_length;
-        remainder.front_clipping = default.front_clipping;
-        remainder.back_clipping = default.back_clipping;
-        remainder.front_clip = default.front_clip;
-        remainder.back_clip = default.back_clip;
-        remainder.paper_space = default.paper_space;
-        if v.front_clipping {
-            remainder.front_clip_at_eye = default.front_clip_at_eye;
-        }
-        if remainder != default {
-            writer
-                .losses
-                .note(format!("saved VIEW {} non-camera metadata", v.name));
-        }
     }
     Ok(())
 }

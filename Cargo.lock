@@ -532,10 +532,11 @@ dependencies = [
 [[package]]
 name = "ifccad"
 version = "2026.51.0"
-source = "git+https://github.com/OpenAEC-Foundation/ifccad.git?rev=1124e6561df2e009a5534b88179df75d51fb00c9#1124e6561df2e009a5534b88179df75d51fb00c9"
+source = "git+https://github.com/OpenAEC-Foundation/ifccad.git?rev=a18569f9e1e548277425f08e59567625a4ad95dd#a18569f9e1e548277425f08e59567625a4ad95dd"
 dependencies = [
  "base64",
  "fpmath",
+ "getrandom 0.3.4",
  "jsonschema",
  "minicbor",
  "num-bigint",
@@ -545,6 +546,7 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "uriparse",
+ "uuid",
  "zstd",
 ]
 
@@ -823,6 +825,7 @@ name = "opencaddocument"
 version = "0.1.0"
 dependencies = [
  "acadrust",
+ "base64",
  "ifccad",
  "num-rational",
  "num-traits",
@@ -1314,6 +1317,17 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
+
+[[package]]
+name = "uuid"
+version = "1.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
+dependencies = [
+ "js-sys",
+ "serde_core",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "uuid-simd"
