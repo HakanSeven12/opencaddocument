@@ -164,9 +164,14 @@ pub(super) fn record_schema() -> Value {
     object_schema(&RECORD_MEMBERS)
 }
 
-/// A record beside a readable form, with the digest of that form.
+/// Where a record beside a readable form says how that form read when it was
+/// written, as a record too.
+pub(super) const READABLE: &str = "insteadOf";
+
 pub(super) fn exact_schema() -> Value {
-    object_schema(&[&RECORD_MEMBERS[..], &[("of", "String")]].concat())
+    let mut schema = record_schema();
+    schema["objectRestrictions"]["values"][READABLE] = record_schema();
+    schema
 }
 
 pub(super) fn classes_schema() -> Value {

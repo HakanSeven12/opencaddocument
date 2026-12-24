@@ -26,6 +26,7 @@ mod dxf;
 mod exact;
 mod properties;
 mod settings;
+mod source;
 mod stored;
 
 pub(super) use dwg::references;
@@ -40,7 +41,7 @@ const VALUES: &str = "dwg::values";
 /// The record of a program's own class, as a DWG file of that version holds it.
 const RECORD: &str = "dwg::record";
 /// On an object of which a DWG file says more: its record, beside the form
-/// everyone can read and with a digest of it (see [`exact`]).
+/// everyone can read and with what that form gave instead (see [`exact`]).
 const EXACT: &str = "dwg::exact";
 /// The body of a solid in the modeler's binary form, which DXF keeps apart
 /// from the entity.
@@ -2170,10 +2171,11 @@ pub(super) fn import(
     for edited in dxf::amend_entities(document, &partial)? {
         (import.losses).note(format!("what only CAD knew of an edited {edited}"));
     }
+    let exact = exact::read(drawing, document, placed, import.losses)?;
     dxf::amend(document, &residues)?;
     // The record of a style does not say its name.
     document.resolve_table_style_names();
-    exact::import(drawing, document, placed, import.losses)?;
+    exact::import(document, exact);
     for handle in residues.keys() {
         if let Some(dictionary) = document.extension_dictionary_handle(*handle) {
             import.set_extension(document, *handle, dictionary);

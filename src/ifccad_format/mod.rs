@@ -1371,6 +1371,9 @@ impl Writer<'_> {
             entity,
             EntityType::Leader(_) | EntityType::MultiLeader(_) | EntityType::Tolerance(_)
         ) {
+            if (entity.common().graphic_data.as_ref()).is_some_and(|data| !data.is_empty()) {
+                return Err("drawing commands of its own".into());
+            }
             return self.entity_value(entity);
         }
         let owner = format!(

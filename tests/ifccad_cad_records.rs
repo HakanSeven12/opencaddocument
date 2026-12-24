@@ -1278,3 +1278,45 @@ fn a_text_with_the_word_info_is_no_number_that_is_missing() {
     let saved = Ifccad.export_ifccad(&document).unwrap();
     assert_eq!(saved.losses.len(), 1, "{:?}", saved.losses);
 }
+
+/// A file saved on 24 December 2026. When this fails, the values in the files
+/// people have by now are no longer found: change what is read, not the file.
+#[test]
+fn a_file_saved_before_still_gives_its_stored_values() {
+    let bytes = include_bytes!("fixtures/stored-values.ifcx").as_slice();
+    let drawing = load_ifccad_bytes(bytes, Default::default()).unwrap();
+    let opened = open(&drawing.into_document());
+    let (mut points, mut sizes, mut middles, mut labels) = (vec![], vec![], vec![], vec![]);
+    for entity in opened.entities() {
+        match entity {
+            EntityType::Text(text) => points.push(text.insertion_point.x),
+            EntityType::MText(text) => sizes.push([text.extents_width, text.extents_height]),
+            EntityType::Dimension(dimension) => {
+                middles.push(dimension.base().text_middle_point.x);
+                labels.push(dimension.base().text.as_str());
+            }
+            EntityType::Spline(spline) => {
+                assert_eq!((spline.knot_parameterization, spline.dwg_flags1), (15, 9));
+            }
+            EntityType::AttributeDefinition(definition) => {
+                assert_eq!(definition.alignment_point, Vector3::new(2.0, 51.0, 0.0));
+            }
+            _ => panic!("another entity"),
+        }
+    }
+    assert_eq!(points, [3.25, 4.25, 5.25, 6.25]);
+    assert_eq!(sizes, [[38.75, 11.5], [65.0, 9.0]]);
+    assert_eq!(middles, [5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0]);
+    let label = ["<>", "ca. <> m"];
+    assert!(labels.iter().eq(label.iter().cycle().take(7)), "{labels:?}");
+    for object in opened.objects.values() {
+        match object {
+            ObjectType::MultiLeaderStyle(style) => assert_eq!(style.line_type_handle, None),
+            ObjectType::TableStyle(style) => {
+                assert!(style.data_row_style.fill_enabled);
+                assert_eq!(style.data_row_style.fill_color, Color::None);
+            }
+            _ => {}
+        }
+    }
+}

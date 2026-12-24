@@ -1,19 +1,17 @@
 //! Values a CAD file keeps although they follow from others: the size of a
 //! text as last drawn, the point a centred text begins at, the middle of a
-//! dimension text, the drawing commands beside an entity. No program that reads IFCCAD needs them, and no message is
+//! dimension text. No program that reads IFCCAD needs them, and no message is
 //! due over them, but one that reads the CAD file finds what was there.
 //!
 //! Each is written only where opening the drawing would give another value,
-//! with a digest of what it follows from. After an edit in IFCX that digest
-//! no longer fits, and the value is left out instead of coming back stale.
+//! with a digest of what it follows from (see [`source`]). After an edit in
+//! IFCX that digest no longer fits, and the value is left out instead of
+//! coming back stale.
 use super::*;
 use acadrust::entities::{AttributeEntity, MText};
 use acadrust::objects::{MTextContext, ObjectContextKind};
-use ifccad::{
-    IfccadAttributeAnnotationContext, IfccadDimensionGraphicsKind as Part, IfccadMText, IfccadText,
-};
-use sha2::{Digest, Sha256};
-use std::fmt::{self, Debug, Display, Formatter, Write};
+use ifccad::{IfccadAttributeAnnotationContext, IfccadDimensionGraphicsKind as Part};
+use source::{Names, Source};
 
 /// What a value belongs to, seen from the entity it is written with.
 #[derive(Clone, Copy, PartialEq)]
@@ -27,27 +25,34 @@ enum Place {
     ScalePicture(u64, usize),
 }
 
-impl Display for Place {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        match self {
-            Self::Own => write!(f, "own"),
-            Self::Picture(index) => write!(f, "picture/{index}"),
-            Self::Scale(scale) => write!(f, "scale/{scale}"),
-            Self::ScalePicture(scale, index) => write!(f, "scale/{scale}/picture/{index}"),
-        }
-    }
-}
-
+/// In a file: `own` or the member of the picture, and after `@` the name of
+/// the scale if it is for one only.
 impl Place {
-    fn parse(text: &str) -> Option<Self> {
-        Some(match *text.split('/').collect::<Vec<_>>() {
-            ["own"] => Self::Own,
-            ["picture", index] => Self::Picture(index.parse().ok()?),
-            ["scale", scale] => Self::Scale(scale.parse().ok()?),
-            ["scale", scale, "picture", index] => {
-                Self::ScalePicture(scale.parse().ok()?, index.parse().ok()?)
-            }
-            _ => return None,
+    fn spell(self, names: &Names) -> Option<String> {
+        let at = |scale| Some(format!("@{}", names.scale(scale)?));
+        Some(match self {
+            Self::Own => "own".to_owned(),
+            Self::Picture(index) => format!("picture/{index}"),
+            Self::Scale(scale) => format!("own{}", at(scale)?),
+            Self::ScalePicture(scale, index) => format!("picture/{index}{}", at(scale)?),
+        })
+    }
+
+    /// None if it is no place, and none inside if no scale has that name.
+    fn parse(text: &str, names: &Names) -> Option<Option<Self>> {
+        let (part, scale) = match text.split_once('@') {
+            Some((part, name)) => (part, Some(names.scale_named(name))),
+            None => (text, None),
+        };
+        let index = match part {
+            "own" => None,
+            _ => Some(part.strip_prefix("picture/")?.parse().ok()?),
+        };
+        Some(match (scale, index) {
+            (None, None) => Some(Self::Own),
+            (None, Some(index)) => Some(Self::Picture(index)),
+            (Some(scale), None) => scale.map(Self::Scale),
+            (Some(scale), Some(index)) => scale.map(|scale| Self::ScalePicture(scale, index)),
         })
     }
 }
@@ -67,8 +72,6 @@ const MEASURED: &str = "measured";
 const LINE: &str = "line";
 /// How a spline without fit points was drawn.
 const KNOTS: &str = "knots";
-/// The drawing commands the entity is shown by.
-const COMMANDS: &str = "commands";
 
 fn numbers<const N: usize>(values: [f64; N]) -> String {
     values.map(real).join(" ")
@@ -186,14 +189,6 @@ fn of_entity(entity: &EntityType, is_part: bool) -> Stored {
     }
 }
 
-fn commands(entity: &EntityType) -> Option<(&'static str, String)> {
-    match entity {
-        // IFCCAD draws these itself.
-        EntityType::Leader(_) | EntityType::MultiLeader(_) | EntityType::Tolerance(_) => None,
-        _ => Some((COMMANDS, hex(entity.common().graphic_data.as_deref()?))),
-    }
-}
-
 fn give_mtext(text: &mut MText, name: &str, value: &str) -> Option<()> {
     match name {
         EXTENTS => [text.extents_width, text.extents_height] = read_numbers(value)?,
@@ -216,7 +211,6 @@ macro_rules! give_attribute {
 
 fn give_entity(entity: &mut EntityType, name: &str, value: &str) -> Option<()> {
     match (entity, name) {
-        (entity, COMMANDS) => entity.common_mut().graphic_data = Some(bytes(value)?),
         (EntityType::Text(text), INSERTION) => text.insertion_point = point_of(value)?,
         (EntityType::Text(text), ALIGNMENT) => text.alignment_point = Some(point_of(value)?),
         (EntityType::MText(text), _) => give_mtext(text, name, value)?,
@@ -310,46 +304,23 @@ enum Form<'a> {
     Attribute(&'a ifccad::IfccadAttributeValue),
 }
 
-struct Digested(Sha256);
-
-impl Write for Digested {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.0.update(text.as_bytes());
-        Ok(())
-    }
-}
-
-pub(super) fn digest(value: impl Debug) -> Option<String> {
-    let mut digest = Digested(Sha256::new());
-    write!(digest, "{value:?}").ok()?;
-    Some(hex(&digest.0.finalize()[..8]))
-}
-
-fn text_source(text: &IfccadText) -> impl Debug + '_ {
-    let look = (text.oblique_angle, text.backward, text.upside_down);
-    let place = (&text.placement, text.rotation, &text.layout);
-    (text.style_id, place, look, &text.content)
-}
-
-/// A text keeps its size where it goes.
-fn mtext_source(text: &IfccadMText) -> impl Debug + '_ {
-    let size = (text.height, text.wrap_width, &text.columns);
-    let formats = (&text.character_format, &text.paragraph_format);
-    (text.style_id, size, formats, &text.content)
-}
-
-fn part_digest(part: Option<&ifccad::IfccadDimensionGraphicsPart>) -> Option<String> {
+fn part_digest(
+    part: Option<&ifccad::IfccadDimensionGraphicsPart>,
+    names: &Names,
+) -> Option<String> {
+    let mut source = Source::new(names);
     match &part?.kind {
-        Part::Text(text) => digest(text_source(text)),
-        Part::MText(text) => digest(mtext_source(text)),
-        _ => None,
+        Part::Text(text) => source.line_of_text(text),
+        Part::MText(text) => source.paragraphs(text),
+        _ => return None,
     }
+    Some(source.digest())
 }
 
 impl Form<'_> {
     /// A digest of what the values at `place` follow from. None where IFCCAD
     /// has no such place, so that opening the drawing gives what CAD had.
-    fn digest(self, place: Place) -> Option<String> {
+    fn digest(self, place: Place, names: &Names) -> Option<String> {
         let attribute = match self {
             Self::Entity(IfccadEntityKind::AttributeDefinition(definition)) => {
                 Some((&definition.text, &definition.m_text, &definition.annotation))
@@ -357,55 +328,57 @@ impl Form<'_> {
             Self::Attribute(value) => Some((&value.text, &value.m_text, &value.annotation)),
             Self::Entity(_) => None,
         };
+        let mut source = Source::new(names);
         if let Some((text, mtext, annotation)) = attribute {
-            let own = (
-                text_source(text),
-                (mtext.as_ref()).map(|text| mtext_source(&text.text)),
-            );
-            return match place {
-                Place::Own => digest(own),
+            source.line_of_text(text);
+            if let Some(mtext) = mtext {
+                source.paragraphs(&mtext.text);
+            }
+            match place {
+                Place::Own => {}
                 Place::Scale(scale) => {
                     let contexts = &annotation.as_ref()?.contexts;
                     let context = contexts.iter().find(|c| c.key.scale_id.0 == scale)?;
-                    let context = context.presentation.as_ref()?;
-                    let has_size =
-                        matches!(context, IfccadAttributeAnnotationContext::MText { .. });
-                    has_size.then(|| digest((own, context)))?
+                    match context.presentation.as_ref()? {
+                        IfccadAttributeAnnotationContext::MText { embedded, .. } => {
+                            source.room(&embedded.as_ref()?.presentation);
+                        }
+                        IfccadAttributeAnnotationContext::Text { .. } => return None,
+                    }
                 }
-                _ => None,
-            };
+                _ => return None,
+            }
+            return Some(source.digest());
         }
         let Self::Entity(kind) = self else {
             return None;
         };
         match (kind, place) {
-            (IfccadEntityKind::Text(text), Place::Own) => digest(text_source(text)),
-            (IfccadEntityKind::MText(text), Place::Own) => digest(mtext_source(text)),
+            (IfccadEntityKind::Text(text), Place::Own) => source.line_of_text(text),
+            (IfccadEntityKind::MText(text), Place::Own) => source.paragraphs(text),
             (IfccadEntityKind::MText(text), Place::Scale(scale)) => {
                 let contexts = &text.annotation.as_ref()?.contexts;
                 let context = contexts.iter().find(|c| c.key.scale_id.0 == scale)?;
-                digest((mtext_source(text), context.presentation.as_ref()?))
+                source.paragraphs(text);
+                source.room(context.presentation.as_ref()?);
             }
-            (IfccadEntityKind::Dimension(value), Place::Own) => {
-                let look = (value.style_id, &value.overrides);
-                let text = (&value.text_placement, &value.label);
-                digest((&value.placement, &value.definition, text, look))
-            }
+            (IfccadEntityKind::Dimension(value), Place::Own) => source.dimension(value),
             (IfccadEntityKind::Dimension(value), Place::Picture(index)) => {
-                part_digest(value.graphics.as_ref()?.parts.get(index))
+                return part_digest(value.graphics.as_ref()?.parts.get(index), names);
             }
             (IfccadEntityKind::Dimension(value), Place::ScalePicture(scale, index)) => {
                 let contexts = &value.annotation.as_ref()?.contexts;
                 let context = contexts.iter().find(|c| c.key.scale_id.0 == scale)?;
                 let graphics = context.presentation.as_ref()?.graphics.as_ref()?;
-                part_digest(graphics.parts.get(index))
+                return part_digest(graphics.parts.get(index), names);
             }
             (IfccadEntityKind::Table(value), Place::Picture(index)) => {
-                part_digest(value.graphics.as_ref()?.parts.get(index))
+                return part_digest(value.graphics.as_ref()?.parts.get(index), names);
             }
-            (_, Place::Own) => digest(kind),
-            _ => None,
+            (IfccadEntityKind::Spline(value), Place::Own) => source.spline(value)?,
+            _ => return None,
         }
+        Some(source.digest())
     }
 }
 
@@ -439,11 +412,7 @@ fn stored(
 ) -> Vec<(Place, Stored)> {
     let own = match attribute {
         Some(attribute) => of_attribute!(attribute),
-        None => {
-            let mut own = of_entity(entity, false);
-            own.extend(commands(entity));
-            own
-        }
+        None => of_entity(entity, false),
     };
     let mut all = vec![(Place::Own, own)];
     let picture = picture(document, entity).filter(|_| attribute.is_none());
@@ -482,6 +451,7 @@ pub(in super::super) fn export(writer: &mut Writer) {
         .collect();
     let scales = (writer.annotation_scales.iter()).map(|(handle, id)| (*handle, id.0));
     let known = Known::new(document, scales.collect());
+    let names = Names::new(&writer.drawing);
     let mut beside = Vec::new();
     for (id, holder, form) in forms(&writer.drawing) {
         let handle = handles.get(&holder.unwrap_or(id));
@@ -503,11 +473,12 @@ pub(in super::super) fn export(writer: &mut Writer) {
             if stored.is_empty() {
                 continue;
             }
-            let Some(digest) = form.digest(place) else {
+            let spelled = form.digest(place, &names).zip(place.spell(&names));
+            let Some((digest, place)) = spelled else {
                 continue;
             };
             for (name, value) in stored {
-                lines.extend([place.to_string(), name.to_owned(), digest.clone(), value]);
+                lines.extend([place.clone(), name.to_owned(), digest.clone(), value]);
             }
         }
         if !lines.is_empty() {
@@ -550,6 +521,7 @@ pub(super) fn import(
         .map(|(id, handle)| (*handle, id.0))
         .collect();
     let known = Known::new(document, scales);
+    let names = Names::new(drawing);
     for (id, holder, form) in forms(drawing) {
         let (Some(lines), Some(own), Some(handle)) = (
             beside.get(&id),
@@ -559,7 +531,7 @@ pub(super) fn import(
             continue;
         };
         let attribute = holder.map(|_| *own);
-        if give(document, *handle, attribute, form, lines, &known).is_none() {
+        if give(document, *handle, attribute, form, lines, (&known, &names)).is_none() {
             losses.note("malformed stored values of an entity");
         }
     }
@@ -571,7 +543,7 @@ fn give(
     attribute: Option<Handle>,
     form: Form,
     lines: &Value,
-    known: &Known,
+    (known, names): (&Known, &Names),
 ) -> Option<()> {
     let lines: Option<Vec<&str>> = lines.as_array()?.iter().map(Value::as_str).collect();
     let lines = lines?;
@@ -579,8 +551,10 @@ fn give(
         return None;
     };
     for &[place, name, digest, value] in rows {
-        let place = Place::parse(place)?;
-        if form.digest(place).as_deref() != Some(digest) {
+        let Some(place) = Place::parse(place, names)? else {
+            continue;
+        };
+        if form.digest(place, names).as_deref() != Some(digest) {
             continue;
         }
         let entity = document.get_entity(handle)?;

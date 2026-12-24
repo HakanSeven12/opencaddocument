@@ -1,10 +1,10 @@
 //! Objects of which a DWG file says more than IFCCAD or DXF: styles of tables
 //! and leaders, materials, visual styles and the sun.
 //!
-//! The bytes of the DWG record stand beside the form everyone can read, with
-//! a digest of that form. They are only there when that form reads back as
-//! another object, and once it is edited in IFCX they no longer count.
-use super::stored::digest;
+//! The bytes of the DWG record stand beside the form everyone can read when
+//! that form reads back as another object, together with the record of that
+//! other object. Once the form reads back as something else again, it has been
+//! edited in IFCX and the bytes no longer count.
 use super::*;
 use acadrust::classes::DxfClass;
 use acadrust::objects::TableStyle;
@@ -76,17 +76,28 @@ fn has_rows_only(style: &TableStyle) -> bool {
     style.modern_style.is_none() && style.modern_overrides.is_empty()
 }
 
-/// The handle of an object there, out of the way of the document's own.
-fn handle_apart(handle: Handle) -> Handle {
-    Handle::new(handle.value() | 1 << 40)
+/// The objects a record there is of, each out of the way of the others and of
+/// the document's own.
+#[derive(Clone, Copy)]
+enum Side {
+    Exact = 40,
+    /// As the readable form gave it when the exact record was written.
+    InsteadOf = 42,
+    /// As the readable form gives it now.
+    Current = 43,
 }
 
-/// Where such an object stands, and a digest of its readable form.
+impl Side {
+    fn handle(self, handle: Handle) -> Handle {
+        Handle::new(handle.value() | 1 << self as u32)
+    }
+}
+
+/// Where such an object stands in IFCCAD.
 struct Form {
     path: String,
     handle: Handle,
     kind: &'static str,
-    digest: String,
 }
 
 fn forms(
@@ -95,12 +106,8 @@ fn forms(
     leader_styles: &HashMap<u64, Handle>,
 ) -> Vec<Form> {
     let prefix = format!("/cad/d{}", drawing.drawing_id);
-    let nodes = &drawing.ifcx.nodes;
-    let form = |path: String, handle: Option<&Handle>, kind, style: &dyn std::fmt::Debug| {
-        let beside = nodes.get(&path).map(|node| &node.attributes);
-        let beside = beside.map(|own| (own.get(VALUES), own.get(INSTEAD_OF)));
+    let form = |path: String, handle: Option<&Handle>, kind| {
         Some(Form {
-            digest: digest((style, beside.unwrap_or_default()))?,
             handle: *handle?,
             kind,
             path,
@@ -108,17 +115,17 @@ fn forms(
     };
     let tables = drawing.table_styles.iter().filter_map(|style| {
         let path = format!("{prefix}/tableStyle/{}", style.id.0);
-        form(path, table_styles.get(&style.id.0), "TABLESTYLE", style)
+        form(path, table_styles.get(&style.id.0), "TABLESTYLE")
     });
     let leaders = drawing.multi_leader_styles.iter().filter_map(|style| {
         let path = format!("{prefix}/multiLeaderStyle/{}", style.id.0);
-        form(path, leader_styles.get(&style.id.0), "MLEADERSTYLE", style)
+        form(path, leader_styles.get(&style.id.0), "MLEADERSTYLE")
     });
-    let records = nodes.iter().filter_map(|(path, node)| {
+    let records = drawing.ifcx.nodes.iter().filter_map(|(path, node)| {
         let kind = node.attributes.get(TYPE)?.as_str()?;
         let kind = RECORDS.into_iter().find(|known| *known == kind)?;
         let handle = Handle::new(record_id(drawing.drawing_id, path)?);
-        form(path.clone(), Some(&handle), kind, &())
+        form(path.clone(), Some(&handle), kind)
     });
     tables.chain(leaders).chain(records).collect()
 }
@@ -173,8 +180,11 @@ fn take_place(object: &mut ObjectType, own: &ObjectType) {
 }
 
 /// Those that `given`, the same drawing by IFCCAD alone, or the DXF record
-/// does not give back.
-pub(super) fn inexact(writer: &Writer, given: &Document) -> Result<BTreeSet<Handle>, Error> {
+/// does not give back, with what these give instead.
+pub(super) fn inexact(
+    writer: &Writer,
+    given: &Document,
+) -> Result<BTreeMap<Handle, ObjectType>, Error> {
     let nodes = &writer.drawing.ifcx.nodes;
     let forms = written(writer);
     let records = forms.iter().filter_map(|form| {
@@ -187,48 +197,57 @@ pub(super) fn inexact(writer: &Writer, given: &Document) -> Result<BTreeSet<Hand
         })
     });
     let mut read = dxf::read_records(records.filter(|record| RECORDS.contains(&record.kind)))?;
-    let mut comes_back = |handle: Handle, own: &ObjectType| {
-        let spelled = read.as_mut().and_then(|read| read.take(handle));
-        let read = spelled.or_else(|| given.objects.get(&handle).cloned());
-        read.is_some_and(|mut read| {
-            take_place(&mut read, own);
-            read == *own
-        })
-    };
-    let handles = forms.iter().map(|form| form.handle);
-    Ok(handles
-        .filter(|handle| {
-            let own = writer.document.objects.get(handle);
-            own.is_some_and(|own| !comes_back(*handle, own))
-        })
-        .collect())
+    let instead_of = forms.iter().filter_map(|form| {
+        let own = writer.document.objects.get(&form.handle)?;
+        let spelled = read.as_mut().and_then(|read| read.take(form.handle));
+        let read = spelled.or_else(|| given.objects.get(&form.handle).cloned())?;
+        let mut placed = read.clone();
+        take_place(&mut placed, own);
+        (placed != *own).then_some((form.handle, read))
+    });
+    Ok(instead_of.collect())
+}
+
+/// The DWG records of these objects, by the handles they have there.
+fn encode<'a>(
+    drawing: &Document,
+    objects: impl Iterator<Item = (Handle, &'a ObjectType)>,
+) -> Result<HashMap<Handle, Value>, Error> {
+    let mut document = apart(drawing);
+    let mut versions: HashMap<DxfVersion, Vec<Handle>> = HashMap::new();
+    for (handle, object) in objects {
+        versions.entry(version(object)).or_default().push(handle);
+        document.objects.insert(handle, moved(object, handle));
+    }
+    let mut records = HashMap::new();
+    for (version, handles) in versions {
+        document.version = version;
+        let read = dwg::encode(&document, handles)?;
+        records.extend((read.iter()).map(|(handle, record)| (*handle, dwg::record_value(record))));
+    }
+    Ok(records)
 }
 
 /// Give those their DWG record, once all else of them is written.
-pub(super) fn export(writer: &mut Writer, inexact: &BTreeSet<Handle>) -> Result<(), Error> {
+pub(super) fn export(
+    writer: &mut Writer,
+    inexact: &BTreeMap<Handle, ObjectType>,
+) -> Result<(), Error> {
     if inexact.is_empty() {
         return Ok(());
     }
-    let mut document = apart(writer.document);
-    let mut versions: HashMap<DxfVersion, Vec<Handle>> = HashMap::new();
-    for handle in inexact {
-        if let Some(object) = writer.document.objects.get(handle) {
-            let handle = handle_apart(*handle);
-            versions.entry(version(object)).or_default().push(handle);
-            document.objects.insert(handle, moved(object, handle));
-        }
-    }
-    let mut raw = HashMap::new();
-    for (version, handles) in versions {
-        document.version = version;
-        raw.extend(dwg::encode(&document, handles)?);
-    }
+    let own = inexact.keys().filter_map(|handle| {
+        let own = writer.document.objects.get(handle)?;
+        Some((Side::Exact.handle(*handle), own))
+    });
+    let read = (inexact.iter()).map(|(handle, read)| (Side::InsteadOf.handle(*handle), read));
+    let mut records = encode(writer.document, own.chain(read))?;
     for form in written(writer) {
-        if let Some(record) = raw.get(&handle_apart(form.handle)) {
-            let mut value = dwg::record_value(record);
-            value["of"] = json!(form.digest);
+        let mut record = |side: Side| records.remove(&side.handle(form.handle));
+        if let (Some(mut exact), Some(read)) = (record(Side::Exact), record(Side::InsteadOf)) {
+            exact[dwg::READABLE] = read;
             let node = (writer.drawing.ifcx.nodes.entry(form.path)).or_default();
-            node.attributes.insert(EXACT.to_owned(), value);
+            node.attributes.insert(EXACT.to_owned(), exact);
         }
     }
     let schema = super::schema(EXACT).map(|schema| (EXACT.to_owned(), schema));
@@ -236,55 +255,81 @@ pub(super) fn export(writer: &mut Writer, inexact: &BTreeSet<Handle>) -> Result<
     Ok(())
 }
 
-/// Read them back where the form beside them is as it was.
-pub(super) fn import(
+/// The exact objects whose readable form in `document`, by IFCCAD alone, is as
+/// it was when they were written.
+pub(super) fn read(
     drawing: &IfccadDocument,
-    document: &mut Document,
+    document: &Document,
     placed: &Placed,
     losses: &mut Losses,
-) -> Result<(), Error> {
+) -> Result<Vec<(Handle, ObjectType)>, Error> {
     let nodes = &drawing.ifcx.nodes;
     if !nodes
         .values()
         .any(|node| node.attributes.contains_key(EXACT))
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let names = placed.names;
     let tables = (names.table_styles.iter()).map(|(id, handle)| (id.0, *handle));
     let leaders = (names.multi_leader_styles.iter()).map(|(id, handle)| (id.0, *handle));
     let mut forms = forms(drawing, &tables.collect(), &leaders.collect());
     let value = |form: &Form| nodes.get(&form.path)?.attributes.get(EXACT);
-    forms.retain(|form| value(form).is_some_and(|value| value["of"] == form.digest.as_str()));
+    forms.retain(|form| value(form).is_some());
+    let current = forms.iter().filter_map(|form| {
+        let object = document.objects.get(&form.handle)?;
+        Some((Side::Current.handle(form.handle), object))
+    });
+    let current = encode(document, current)?;
     let records = forms.iter().filter_map(|form| {
-        Some(dwg::Written {
-            handle: handle_apart(form.handle),
+        let exact = value(form)?;
+        let current = current.get(&Side::Current.handle(form.handle))?;
+        let sides = [
+            (Side::Exact, exact),
+            (Side::InsteadOf, &exact[dwg::READABLE]),
+            (Side::Current, current),
+        ];
+        Some(sides.map(|(side, value)| dwg::Written {
+            handle: side.handle(form.handle),
             owner: Handle::NULL,
             kind: form.kind,
-            value: value(form)?,
+            value,
             is_entity: false,
-        })
+        }))
     });
-    let mut read = dwg::read_records(&mut apart(document), records, losses)?;
+    let mut read = dwg::read_records(&mut apart(document), records.flatten(), losses)?;
+    let mut take = |side: Side, handle: Handle| {
+        let handle = side.handle(handle);
+        read.iter_mut().find_map(|read| read.take(handle))
+    };
     let without_base: HashSet<Handle> = (drawing.table_styles.iter())
         .filter(|style| style.settings.base_style.is_none())
         .filter_map(|style| names.table_styles.get(&style.id).copied())
         .collect();
-    for form in &forms {
-        let handle = handle_apart(form.handle);
-        let new = read.iter_mut().find_map(|read| read.take(handle));
-        if let (Some(mut new), Some(own)) = (new, document.objects.get_mut(&form.handle)) {
+    let exact = forms.iter().filter_map(|form| {
+        let mut exact = take(Side::Exact, form.handle)?;
+        let mut then = take(Side::InsteadOf, form.handle)?;
+        let now = take(Side::Current, form.handle)?;
+        take_place(&mut then, &now);
+        // The DWG writer made one up.
+        if let (ObjectType::TableStyle(style), true) =
+            (&mut exact, without_base.contains(&form.handle))
+        {
+            style.modern_style = None;
+        }
+        (then == now).then_some((form.handle, exact))
+    });
+    Ok(exact.collect())
+}
+
+/// Have them stand where their readable form stands.
+pub(super) fn import(document: &mut Document, exact: Vec<(Handle, ObjectType)>) {
+    for (handle, mut new) in exact {
+        if let Some(own) = document.objects.get_mut(&handle) {
             if std::mem::discriminant(&new) == std::mem::discriminant(own) {
                 take_place(&mut new, own);
-                // The DWG writer made one up.
-                if let (ObjectType::TableStyle(style), true) =
-                    (&mut new, without_base.contains(&form.handle))
-                {
-                    style.modern_style = None;
-                }
                 *own = new;
             }
         }
     }
-    Ok(())
 }
