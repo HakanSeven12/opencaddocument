@@ -154,12 +154,19 @@ fn object_schema(members: &[(&str, &str)]) -> Value {
     json!({ "dataType": "Object", "objectRestrictions": { "values": values } })
 }
 
+const RECORD_MEMBERS: [(&str, &str); 3] = [
+    ("version", "String"),
+    ("handleBits", "Integer"),
+    ("data", "String"),
+];
+
 pub(super) fn record_schema() -> Value {
-    object_schema(&[
-        ("version", "String"),
-        ("handleBits", "Integer"),
-        ("data", "String"),
-    ])
+    object_schema(&RECORD_MEMBERS)
+}
+
+/// A record beside a readable form, with the digest of that form.
+pub(super) fn exact_schema() -> Value {
+    object_schema(&[&RECORD_MEMBERS[..], &[("of", "String")]].concat())
 }
 
 pub(super) fn classes_schema() -> Value {

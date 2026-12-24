@@ -19,6 +19,13 @@ const BY_BLOCK: &str = "byBlock";
 const DEFAULT: &str = "default";
 const NONE: &str = "none";
 const REFERENCE: &str = "externalReference";
+/// How many units a dimension below one unit is given in, and the same for
+/// its alternate units. DXF leaves both out.
+const SUB_UNIT: &str = "subUnitFactor";
+const ALTERNATE_SUB_UNIT: &str = "alternateSubUnitFactor";
+const DEFAULT_FACTOR: f64 = 100.0;
+/// Where a dimension puts its text and arrows, as files up to R14 say it.
+const OLD_FIT: &str = "fitR14";
 
 fn number(viewport: Option<u16>) -> String {
     viewport.map_or_else(|| NONE.to_owned(), |number| number.to_string())
@@ -61,8 +68,9 @@ pub(super) fn lines(common: &EntityCommon) -> Lines {
     lines
 }
 
-/// What an entry of a table refers to that IFCCAD has no word for: the
-/// material of a layer, and the external reference an entry came with.
+/// What an entry of a table says that IFCCAD has no word for: the material of
+/// a layer, the external reference an entry came with, and settings of
+/// a dimension style.
 pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Lines)> + '_ {
     let none = Handle::NULL;
     let layers = (document.layers.iter())
@@ -76,11 +84,24 @@ pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Li
     let systems = (document.ucss.iter()).map(move |row| (row.handle, none, row.xref_handle));
     let views = (document.views.iter()).map(move |row| (row.handle, none, row.xref_handle));
     let rows = (layers.chain(patterns).chain(texts)).chain(dimensions.chain(systems).chain(views));
-    rows.filter_map(|(handle, material, reference)| {
+    let mut settings: HashMap<Handle, Lines> = (document.dim_styles.iter())
+        .map(|row| {
+            let factors = [(SUB_UNIT, row.dimmzf), (ALTERNATE_SUB_UNIT, row.dimaltmzf)];
+            let own = (factors.into_iter()).filter(|(_, factor)| *factor != DEFAULT_FACTOR);
+            let lines = own.flat_map(|(name, factor)| [name.to_owned(), factor.to_string()]);
+            let mut lines: Lines = lines.collect();
+            if row.dimfit != 0 {
+                lines.extend([OLD_FIT.to_owned(), row.dimfit.to_string()]);
+            }
+            (row.handle, lines)
+        })
+        .collect();
+    rows.filter_map(move |(handle, material, reference)| {
         let lines: Lines = [(MATERIAL, material), (REFERENCE, reference)]
             .into_iter()
             .filter(|(_, handle)| !handle.is_null())
             .flat_map(|(name, handle)| [name.to_owned(), handle_text(handle)])
+            .chain(settings.remove(&handle).unwrap_or_default())
             .collect();
         (!lines.is_empty()).then_some((handle, lines))
     })
@@ -91,8 +112,18 @@ pub(super) fn read_row(document: &mut Document, handle: Handle, lines: &Value) -
         return None;
     };
     for [name, value] in pairs {
-        let value = parse_handle(value.as_str()?)?;
-        match name.as_str()? {
+        let (name, value) = (name.as_str()?, value.as_str()?);
+        if [SUB_UNIT, ALTERNATE_SUB_UNIT, OLD_FIT].contains(&name) {
+            let style = (document.dim_styles.iter_mut()).find(|row| row.handle == handle)?;
+            match name {
+                SUB_UNIT => style.dimmzf = value.parse().ok()?,
+                ALTERNATE_SUB_UNIT => style.dimaltmzf = value.parse().ok()?,
+                _ => style.dimfit = value.parse().ok()?,
+            }
+            continue;
+        }
+        let value = parse_handle(value)?;
+        match name {
             MATERIAL => (document.layers.iter_mut())
                 .find(|row| row.handle == handle)
                 .map(|row| row.material = value)?,

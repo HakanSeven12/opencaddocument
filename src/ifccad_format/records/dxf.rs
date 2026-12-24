@@ -857,7 +857,9 @@ pub(super) fn amend(
             layer.material = own.material;
         }
     }
-    // DXF says that an entry came with a reference, and not with which.
+    // DXF says that an entry came with a reference, and not with which. It
+    // has no group for the factors of a dimension style, and one for the old fit
+    // only up to R14.
     macro_rules! keep {
         ($($table:ident.$field:ident),*) => { $(
             for entry in read.$table.iter_mut() {
@@ -872,6 +874,9 @@ pub(super) fn amend(
         line_types.xref_block_record_handle,
         text_styles.xref_block_record_handle,
         dim_styles.xref_handle,
+        dim_styles.dimmzf,
+        dim_styles.dimaltmzf,
+        dim_styles.dimfit,
         ucss.xref_handle,
         views.xref_handle
     );

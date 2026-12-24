@@ -319,7 +319,7 @@ impl Write for Digested {
     }
 }
 
-fn digest(value: impl Debug) -> Option<String> {
+pub(super) fn digest(value: impl Debug) -> Option<String> {
     let mut digest = Digested(Sha256::new());
     write!(digest, "{value:?}").ok()?;
     Some(hex(&digest.0.finalize()[..8]))

@@ -11,8 +11,8 @@
 use super::*;
 use acadrust::document::FileDependency;
 use acadrust::objects::{
-    ClassObjectData, Dictionary, DictionaryCloningFlags, MLineStyle, ObjectType, XRecord,
-    XRecordEntry, XRecordValue, XRecordValueType,
+    Dictionary, DictionaryCloningFlags, MLineStyle, ObjectType, XRecord, XRecordEntry,
+    XRecordValue, XRecordValueType,
 };
 use acadrust::tables::AppId;
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
@@ -23,6 +23,7 @@ use std::collections::{btree_map::Entry, BTreeSet, HashSet};
 
 mod dwg;
 mod dxf;
+mod exact;
 mod properties;
 mod settings;
 mod stored;
@@ -38,6 +39,9 @@ const TYPE: &str = "dwg::type";
 const VALUES: &str = "dwg::values";
 /// The record of a program's own class, as a DWG file of that version holds it.
 const RECORD: &str = "dwg::record";
+/// On an object of which a DWG file says more: its record, beside the form
+/// everyone can read and with a digest of it (see [`exact`]).
+const EXACT: &str = "dwg::exact";
 /// The body of a solid in the modeler's binary form, which DXF keeps apart
 /// from the entity.
 const BODY: &str = "dwg::body";
@@ -878,6 +882,7 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         &given.papers,
     )?;
     let residues = dxf::residues(document, &mut given.document)?;
+    let inexact = exact::inexact(writer, &given.document)?;
     let overrides = overrides(writer, given)?;
     let owners: HashMap<Handle, Handle> = (sheets.iter())
         .map(|(layout, sheet)| (*sheet, *layout))
@@ -903,6 +908,7 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         set(&mut writer.drawing, &path, VALUES, values);
         set(&mut writer.drawing, &path, INSTEAD_OF, instead_of);
     }
+    exact::export(writer, &inexact)?;
     for name in used {
         if let Some(schema) = schema(&name) {
             writer.drawing.ifcx.schemas.insert(name, schema);
@@ -1522,8 +1528,8 @@ impl Export<'_> {
         }
     }
 
-    /// Dictionary `handle` as the child `name` of `parent`, when it holds
-    /// anything the conversion does not already cover.
+    /// Dictionary `handle` as the child `name` of `parent`, unless the
+    /// conversion already covers all it holds.
     fn dictionary(&mut self, parent: &str, name: &str, handle: Handle) {
         let document = self.document;
         let Some(ObjectType::Dictionary(dictionary)) = document.objects.get(&handle) else {
@@ -1547,8 +1553,10 @@ impl Export<'_> {
         if name != EXTENSION {
             self.data(&path, handle, None, false);
         }
+        // The conversion makes these again for what it puts in them.
         let standard = name == EXTENSION || name.starts_with("ACAD_");
-        if standard && !self.holds(&path) {
+        let is_filled = dictionary.entries.iter().any(|(_, entry)| !entry.is_null());
+        if standard && is_filled && !self.holds(&path) {
             return;
         }
         self.set(&path, TYPE, json!(DICTIONARY));
@@ -1646,15 +1654,6 @@ impl Export<'_> {
                     Some(entity) => entity.common().reactors.clone(),
                     None => watchers(document, *handle),
                 };
-                if let Some(ObjectType::ClassObject(object)) = document.objects.get(handle) {
-                    // DXF gives a sun the nearest colour of the index alone.
-                    if let ClassObjectData::Sun(sun) = &object.data {
-                        let index = sun.color.approximate_index();
-                        if sun.color.rgb() != Color::from_index(index).rgb() {
-                            self.lose("the exact colour of a SUN");
-                        }
-                    }
-                }
                 let said = reactors_in(record.values.iter().map(String::as_str));
                 self.reactors(&path, &reactors, &said);
                 if let Some(entity) = document.get_entity(*handle) {
@@ -1769,6 +1768,7 @@ fn schema(name: &str) -> Option<Value> {
         | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS | STORED => texts(),
         POSITION => json!({ "dataType": "Integer" }),
         RECORD => dwg::record_schema(),
+        EXACT => dwg::exact_schema(),
         CLASSES => dwg::classes_schema(),
         _ => return None,
     };
@@ -2154,6 +2154,7 @@ pub(super) fn import(
         (import.losses).note(format!("what only CAD knew of an edited {edited}"));
     }
     dxf::amend(document, &residues)?;
+    exact::import(drawing, document, placed, import.losses)?;
     for handle in residues.keys() {
         if let Some(dictionary) = document.extension_dictionary_handle(*handle) {
             import.set_extension(document, *handle, dictionary);

@@ -16,7 +16,8 @@ use opencaddocument::entities::{
     MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
-    Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
+    ClassObject, ClassObjectData, Dictionary, Group, ObjectType, Sun, XRecord, XRecordEntry,
+    XRecordValue,
 };
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
@@ -1140,4 +1141,58 @@ fn a_text_keeps_the_values_that_follow_from_it_until_it_is_edited() {
     assert_eq!(edited.0, Vector3::new(110.0, 4.5, 0.0));
     assert_eq!(edited.1, [0.0; 2]);
     assert_ne!((edited.2, edited.3), (middle, "<>".into()));
+}
+
+#[test]
+fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
+    let mut document = open(&save(&Document::new()));
+    let sun = Sun {
+        color: Color::from_rgb(250, 240, 201),
+        intensity: 0.75,
+        ..Sun::default()
+    };
+    let handle = document.allocate_handle();
+    let mut sun = ClassObject::new(ClassObjectData::Sun(sun));
+    (sun.handle, sun.owner) = (handle, document.header.named_objects_dict_handle);
+    (document.objects).insert(handle, ObjectType::ClassObject(sun));
+    (document.named_objects_dictionary_mut().unwrap()).insert("MY_SUN", handle);
+    let mut kept = vec![handle];
+    for (handle, object) in &mut document.objects {
+        match object {
+            ObjectType::TableStyle(style) => {
+                style.modern_unknown_byte = 1;
+            }
+            ObjectType::MultiLeaderStyle(style) => style.line_type_handle = None,
+            ObjectType::Material(material) => material.diffuse_map.projection = 1,
+            _ => continue,
+        }
+        kept.push(*handle);
+    }
+    let style = document.dim_styles.iter_mut().next().unwrap();
+    (style.dimmzf, style.dimaltmzf) = (12.0, 1.5);
+    let factors = |document: &Document| {
+        let style = document.dim_styles.iter().next().unwrap();
+        (style.dimmzf, style.dimaltmzf)
+    };
+
+    let layer = document.layers.get("0").unwrap().handle;
+    let empty = document.ensure_extension_dictionary(layer);
+
+    let mut drawing = save(&open(&save(&document)));
+    let opened = open(&drawing);
+    assert_eq!(opened.extension_dictionary_handle(layer), Some(empty));
+    for handle in &kept {
+        assert_eq!(opened.objects.get(handle), document.objects.get(handle));
+    }
+    assert_eq!(factors(&opened), (12.0, 1.5));
+
+    let style = drawing.multi_leader_styles.first_mut().unwrap();
+    style.landing_gap *= 3.0;
+    let gap = style.landing_gap;
+    let opened = open(&drawing);
+    let mut styles = opened.objects.values().filter_map(|object| match object {
+        ObjectType::MultiLeaderStyle(style) => Some(style.landing_gap),
+        _ => None,
+    });
+    assert_eq!(styles.next(), Some(gap));
 }
