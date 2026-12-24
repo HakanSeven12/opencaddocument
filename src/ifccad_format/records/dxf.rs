@@ -783,6 +783,7 @@ fn take_place(mut new: EntityType, own: &mut EntityType, added: &[Handle]) {
                 let known = own.vertices.get(index);
                 vertex.handle = known.map_or(Handle::NULL, |known| known.handle);
             }
+            new.seqend_handle = own.seqend_handle;
         }
         _ => {}
     }

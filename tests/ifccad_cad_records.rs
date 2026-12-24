@@ -8,11 +8,12 @@ use ifccad::{
     IfcxNode,
 };
 use opencaddocument::acadrust::fields::NewField;
+#[cfg(any(feature = "civil", feature = "toolsets"))]
 use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
     AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary, ClipMode, Dimension,
-    DimensionAligned, EntityType, ExtendedEntityData, Face3D, Hatch, Insert, Leader, Line, MText,
-    Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
+    DimensionAligned, EntityType, Face3D, Hatch, Insert, Leader, Line, MText, Mesh, MeshEdge,
+    MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
 };
 use opencaddocument::objects::{
     Dictionary, Group, ObjectType, XRecord, XRecordEntry, XRecordValue,
@@ -20,7 +21,7 @@ use opencaddocument::objects::{
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
 use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 fn save(document: &Document) -> IfccadDocument {
     let saved = Ifccad.export_ifccad(document).unwrap();
@@ -500,31 +501,26 @@ fn objects_carry_the_thing_they_draw_and_the_file_says_it_once() {
     assert!(!save(&opened).ifcx.nodes.contains_key(thing));
 }
 
-/// Every record of a civil class as DWG holds it, by handle.
-fn civil_records(document: &Document) -> BTreeMap<u64, (String, Vec<u8>)> {
-    let entities = document.entities().filter_map(|entity| match entity {
-        EntityType::Extended(entity) => match &entity.data {
-            ExtendedEntityData::Arch(data) => Some((
-                entity.common.handle.value(),
-                (data.dxf_name.clone(), data.raw_dwg_data.clone()?),
-            )),
-            _ => None,
-        },
-        _ => None,
+/// Every record of a toolset's class as DWG holds it, by handle.
+#[cfg(any(feature = "civil", feature = "toolsets"))]
+fn toolset_records(document: &Document) -> std::collections::BTreeMap<u64, (String, Vec<u8>)> {
+    let entities = document.entities().filter_map(|entity| {
+        let EntityType::Extended(extended) = entity else {
+            return None;
+        };
+        let (_, data) = extended.data.toolset_record()?;
+        let record = (data.dxf_name.clone(), data.raw_dwg_data.clone()?);
+        Some((entity.common().handle.value(), record))
     });
-    let objects = document
-        .objects
-        .iter()
-        .filter_map(|(handle, object)| match object {
-            ObjectType::Arch(data) => Some((
-                handle.value(),
-                (data.dxf_name.clone(), data.raw_dwg_data.clone()?),
-            )),
-            _ => None,
-        });
+    let objects = document.objects.iter().filter_map(|(handle, object)| {
+        let (_, data) = object.toolset_record()?;
+        let record = (data.dxf_name.clone(), data.raw_dwg_data.clone()?);
+        Some((handle.value(), record))
+    });
     entities.chain(objects).collect()
 }
 
+#[cfg(any(feature = "civil", feature = "toolsets"))]
 #[test]
 fn civil_objects_keep_their_records_and_what_they_refer_to() {
     let dwg = |document: &Document| Dwg.read(&Dwg.write(document).unwrap().0).unwrap().0;
@@ -535,13 +531,13 @@ fn civil_objects_keep_their_records_and_what_they_refer_to() {
         add_cogo_point(&mut document, Some(number), at, Some("PAAL"), None, None).unwrap();
     }
     let document = dwg(&document);
-    let records = civil_records(&document);
+    let records = toolset_records(&document);
     assert!(records.values().any(|(name, _)| name == "AECC_COGO_POINT"));
 
     let mut opened = open(&save(&document));
-    assert_eq!(civil_records(&opened), records);
+    assert_eq!(toolset_records(&opened), records);
     assert_eq!(cogo_points(&opened).len(), 3);
-    assert_eq!(civil_records(&dwg(&opened)), records);
+    assert_eq!(toolset_records(&dwg(&opened)), records);
 
     let point = (opened.entities())
         .find(|entity| matches!(entity, EntityType::Extended(_)))
@@ -551,6 +547,42 @@ fn civil_objects_keep_their_records_and_what_they_refer_to() {
     let edited = dwg(&open(&save(&opened)));
     assert_eq!(edited.get_entity(point).unwrap().common().layer, "Survey");
     assert_eq!(cogo_points(&edited).len(), 3);
+}
+
+#[cfg(any(feature = "raster", feature = "toolsets"))]
+#[test]
+fn an_image_of_a_class_of_its_own_keeps_that_class_and_what_it_adds() {
+    use opencaddocument::acadrust::classes::raster::EMBEDDED_IMAGE;
+    use opencaddocument::classes::DxfClass;
+    use opencaddocument::entities::ImageStoredClass;
+    use opencaddocument::objects::ImageDefinition;
+    let mut document = Document::new();
+    let class = DxfClass::new(EMBEDDED_IMAGE, "AeciDbEmbeddedRasterImage");
+    document.classes.add_or_update(DxfClass {
+        is_an_entity: true,
+        item_class_id: 498,
+        ..class
+    });
+    let mut definition = ImageDefinition::new("plan.tif");
+    definition.handle = Handle::new(document.next_handle());
+    let mut image = RasterImage::new("plan.tif", Vector3::new(10.0, 20.0, 0.0), 64.0, 32.0);
+    image.definition_handle = Some(definition.handle);
+    (document.objects).insert(definition.handle, ObjectType::ImageDefinition(definition));
+    image.stored_class = Some(Box::new(ImageStoredClass {
+        dxf_name: EMBEDDED_IMAGE.into(),
+        cpp_class_name: "AeciDbEmbeddedRasterImage".into(),
+        type_code: 0,
+        reference_forms: [None, None],
+        tail: vec![true, false, true, true],
+    }));
+    let handle = document.add_entity(EntityType::RasterImage(image)).unwrap();
+    let document = Dwg.read(&Dwg.write(&document).unwrap().0).unwrap().0;
+    let of = |document: &Document| match document.get_entity(handle) {
+        Some(EntityType::RasterImage(image)) => image.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(of(&document).stored_class.is_some());
+    assert_eq!(of(&open(&save(&document))), of(&document));
 }
 
 #[test]

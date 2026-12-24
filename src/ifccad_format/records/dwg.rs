@@ -19,9 +19,10 @@ use std::io::Cursor;
 pub(super) fn foreign_entity(entity: &EntityType) -> Option<&str> {
     match entity {
         EntityType::Unknown(entity) => Some(&entity.dxf_name),
+        EntityType::RasterImage(image) => Some(&image.stored_class.as_ref()?.dxf_name),
         EntityType::Extended(entity) => match &entity.data {
-            ExtendedEntityData::Arch(_)
-            | ExtendedEntityData::RegisteredClass(_)
+            data if data.toolset_record().is_some() => Some(entity.class_name()),
+            ExtendedEntityData::RegisteredClass(_)
             | ExtendedEntityData::Proxy(_)
             | ExtendedEntityData::Format(_)
             | ExtendedEntityData::LayoutPrintConfig(_) => Some(entity.class_name()),
@@ -40,10 +41,9 @@ pub(super) fn foreign_object(object: &ObjectType) -> Option<&str> {
     match object {
         ObjectType::XRecord(record) if !is_read(record) => Some(XRECORD),
         ObjectType::Unknown { type_name, .. } => Some(type_name),
-        ObjectType::Arch(object) => Some(&object.dxf_name),
         ObjectType::RegisteredClass(object) => Some(&object.dxf_name),
         ObjectType::ProxyObject(_) => Some("ACAD_PROXY_OBJECT"),
-        _ => None,
+        object => Some(&object.toolset_record()?.1.dxf_name),
     }
 }
 
@@ -65,11 +65,14 @@ pub(in crate::ifccad_format) fn references(document: &Document) -> HashSet<Handl
         references.extend(named.map(|reference| absolute(own, reference)));
     };
     for entity in document.entities() {
-        if let EntityType::Extended(entity) = entity {
-            if let ExtendedEntityData::Arch(data) = &entity.data {
-                add(entity.common.handle, data.filer_record());
+        let record = match entity {
+            EntityType::Unknown(entity) => entity.filer_record(),
+            EntityType::Extended(entity) => {
+                (entity.data.toolset_record()).and_then(|(_, data)| data.filer_record())
             }
-        }
+            _ => None,
+        };
+        add(entity.common().handle, record);
     }
     for (handle, object) in &document.objects {
         add(*handle, object.filer_record());
