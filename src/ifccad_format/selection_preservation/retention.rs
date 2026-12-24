@@ -1,7 +1,7 @@
 use super::{
     empty_preservation, error, Handle, IfccadDocument, IfccadEntity, IfccadLinePatternId, Owner,
 };
-use crate::ifccad_format::{Names, Writer};
+use crate::ifccad_format::{Names, Writer, DRAWING_ID, HEADER_ID};
 use crate::{Document, Error};
 use ifccad::{
     IfccadIdCounters, IfccadMode, IfccadOpaqueEntity, IfccadPreservationBinding,
@@ -26,6 +26,8 @@ pub struct IfccadRoundtripContext {
     ifc_identities: crate::ifccad_format::ifc_xref::NativeIdentities,
     header_id: String,
     drawing_id: u64,
+    /// Whether the document had no fingerprint when this context was made.
+    unnamed: bool,
     identities: crate::ifccad_format::identity::Identities,
     counters: IfccadIdCounters,
     blocked: Vec<BlockedRoot>,
@@ -145,6 +147,10 @@ impl RetainedResources {
     }
 }
 
+fn is_unnamed(document: &Document) -> bool {
+    document.header.fingerprint_guid.trim().is_empty()
+}
+
 fn exported_pattern(writer: &Writer<'_>, handle: Handle) -> Option<IfccadLinePatternId> {
     writer
         .document
@@ -156,6 +162,32 @@ fn exported_pattern(writer: &Writer<'_>, handle: Handle) -> Option<IfccadLinePat
 }
 
 impl IfccadRoundtripContext {
+    /// The context of a document that has never been IFCCAD: exporting with it
+    /// gives what [`Ifccad::export_ifccad`] gives, and keeps the ids for the
+    /// next export.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the starting drawing cannot be made.
+    ///
+    /// [`Ifccad::export_ifccad`]: crate::Ifccad::export_ifccad
+    pub fn for_document(document: &Document) -> Result<Self, Error> {
+        use crate::ifccad_format::{first_drawing, identity::Identities};
+        let identities = Identities::default();
+        let drawing = first_drawing(document, &identities.clone().unique_in(document))?;
+        let mut context = Self::new(&drawing);
+        context.identities = identities;
+        context.unnamed = is_unnamed(document);
+        let continuous = document
+            .line_types
+            .iter()
+            .find(|pattern| pattern.name.eq_ignore_ascii_case("continuous"));
+        context
+            .patterns
+            .extend(continuous.map(|pattern| (pattern.handle, IfccadLinePatternId(0))));
+        Ok(context)
+    }
+
     pub(in crate::ifccad_format) fn new(drawing: &IfccadDocument) -> Self {
         Self {
             polyline_supplements: Default::default(),
@@ -167,6 +199,7 @@ impl IfccadRoundtripContext {
             ifc_identities: Default::default(),
             header_id: drawing.header.id.clone(),
             drawing_id: drawing.drawing_id,
+            unnamed: false,
             identities: crate::ifccad_format::identity::Identities::plan(drawing),
             counters: drawing.id_counters,
             blocked: Vec::new(),
@@ -503,6 +536,10 @@ impl IfccadRoundtripContext {
             }));
     }
 
+    pub(in crate::ifccad_format) fn remember_name(&mut self, document: &Document) {
+        self.unnamed = is_unnamed(document);
+    }
+
     pub(in crate::ifccad_format) fn preserved_identity(
         &self,
         handle: Handle,
@@ -515,6 +552,20 @@ impl IfccadRoundtripContext {
         document: &Document,
         drawing: &mut IfccadDocument,
     ) -> Result<(), Error> {
+        // A drawing without a fingerprint can get one while it is edited, and
+        // lose it again on undo. It stays the drawing it was saved as.
+        if self.unnamed || is_unnamed(document) {
+            let states = |name| {
+                let properties = &document.summary_info.custom_properties;
+                properties.iter().any(|(key, _)| key == name)
+            };
+            if !states(HEADER_ID) {
+                drawing.header.id.clone_from(&self.header_id);
+            }
+            if !states(DRAWING_ID) {
+                drawing.drawing_id = self.drawing_id;
+            }
+        }
         if drawing.drawing_id != self.drawing_id || drawing.header.id != self.header_id {
             return Err(error(
                 "roundtrip context belongs to a different IFCCAD drawing",

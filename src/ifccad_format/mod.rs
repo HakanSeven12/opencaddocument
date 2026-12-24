@@ -337,6 +337,7 @@ impl Ifccad {
     ) -> Result<(IfccadImportOutcome, IfccadRoundtripContext), Error> {
         let mut context = IfccadRoundtripContext::new(drawing);
         let imported = self.import_ifccad_inner(drawing, Some(&mut context))?;
+        context.remember_name(&imported.document);
         Ok((imported, context))
     }
 
@@ -552,37 +553,17 @@ impl Ifccad {
         document: &Document,
         #[cfg(feature = "mline-pilot")] mut context: Option<&mut IfccadRoundtripContext>,
     ) -> Result<IfccadExportOutcome, Error> {
-        let mut drawing =
-            load_ifccad_bytes(TEMPLATE.as_bytes(), Default::default())?.into_document();
-        let info = &document.summary_info;
-        let get = |name: &str| {
-            info.custom_properties
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
-        };
-        drawing.header = IfccadHeader {
-            id: get(HEADER_ID).unwrap_or_else(|| header_id(document)),
-            data_version: get(DATA_VERSION).unwrap_or_else(|| FIRST_DATA_VERSION.to_string()),
-            author: match info.author.as_str() {
-                "" => NO_AUTHOR.to_string(),
-                author => author.to_string(),
-            },
-            timestamp: rfc3339(now_seconds()),
-        };
-        drawing.drawing_id = get(DRAWING_ID)
-            .and_then(|id| id.parse().ok())
-            .unwrap_or_else(|| identity::drawing_id(document));
-        #[cfg(feature = "mline-pilot")]
-        if let Some(context) = context.as_deref() {
-            context.reserve_ids(document, &mut drawing)?;
-        }
-        identity::raise_counters(document, &mut drawing.id_counters);
         #[cfg(feature = "mline-pilot")]
         let identities = context.as_deref().map(|context| context.identities());
         #[cfg(not(feature = "mline-pilot"))]
         let identities: Option<&identity::Identities> = None;
         let identities = Rc::new(identities.cloned().unwrap_or_default().unique_in(document));
+        let mut drawing = first_drawing(document, &identities)?;
+        #[cfg(feature = "mline-pilot")]
+        if let Some(context) = context.as_deref() {
+            context.reserve_ids(document, &mut drawing)?;
+            identity::raise_counters(document, &mut drawing.id_counters);
+        }
         drawing.length_unit = unit_name(document.header.insertion_units);
         drawing.instance_clip_frame = match document.header.xclip_frame {
             0 => ifccad::IfccadClipFrameMode::Hidden,
@@ -601,10 +582,6 @@ impl Ifccad {
             2 => ifccad::IfccadAttributeVisibility::ShowAll,
             _ => return Err(annotation::invalid("invalid ATTMODE")),
         };
-        #[cfg(feature = "mline-pilot")]
-        let keeps_ids = context.is_some();
-        #[cfg(not(feature = "mline-pilot"))]
-        let keeps_ids = false;
         let mut writer = Writer {
             file_sources: {
                 #[cfg(feature = "mline-pilot")]
@@ -663,12 +640,6 @@ impl Ifccad {
             dim_styles_pending: std::collections::HashSet::new(),
             dimension_sources: HashMap::new(),
         };
-
-        let model = layout::layout_handle(document, document.header.model_space_block_handle);
-        let model = model.and_then(|model| writer.identities.id(Domain::Layout, model));
-        if let (Some(model), false) = (model, keeps_ids) {
-            writer.drawing.model.id = model;
-        }
 
         #[cfg(feature = "mline-pilot")]
         let native_ifc_identities = writer.roundtrip.map(|context| context.ifc_identities());
@@ -784,6 +755,40 @@ impl Ifccad {
         }
         Ok(outcome)
     }
+}
+
+/// The empty drawing a first export of `document` starts from: what it is
+/// called, and the numbers its ids go on from.
+fn first_drawing(
+    document: &Document,
+    identities: &identity::Identities,
+) -> Result<IfccadDocument, Error> {
+    let mut drawing = load_ifccad_bytes(TEMPLATE.as_bytes(), Default::default())?.into_document();
+    let info = &document.summary_info;
+    let get = |name: &str| {
+        info.custom_properties
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    drawing.header = IfccadHeader {
+        id: get(HEADER_ID).unwrap_or_else(|| header_id(document)),
+        data_version: get(DATA_VERSION).unwrap_or_else(|| FIRST_DATA_VERSION.to_string()),
+        author: match info.author.as_str() {
+            "" => NO_AUTHOR.to_string(),
+            author => author.to_string(),
+        },
+        timestamp: rfc3339(now_seconds()),
+    };
+    drawing.drawing_id = get(DRAWING_ID)
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| identity::drawing_id(document));
+    identity::raise_counters(document, &mut drawing.id_counters);
+    let model = layout::layout_handle(document, document.header.model_space_block_handle);
+    if let Some(model) = model.and_then(|model| identities.id(Domain::Layout, model)) {
+        drawing.model.id = model;
+    }
+    Ok(drawing)
 }
 
 /// The IFCX id of a document that was not read from IFCX.
