@@ -599,7 +599,7 @@ fn named_ids(drawing: &IfccadDocument) -> impl Iterator<Item = (Domain, String, 
 }
 
 /// Give records of a document without entities other handles, all at once.
-fn renumber(document: &mut Document, moves: &HashMap<Handle, Handle>) {
+pub(super) fn renumber(document: &mut Document, moves: &HashMap<Handle, Handle>) {
     if moves.iter().all(|(old, new)| old == new) {
         return;
     }

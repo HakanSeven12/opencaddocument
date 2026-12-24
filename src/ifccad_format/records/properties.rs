@@ -26,6 +26,8 @@ const ALTERNATE_SUB_UNIT: &str = "alternateSubUnitFactor";
 const DEFAULT_FACTOR: f64 = 100.0;
 /// Where a dimension puts its text and arrows, as files up to R14 say it.
 const OLD_FIT: &str = "fitR14";
+/// The colour behind the text of a dimension, for a style that fills nothing.
+const UNUSED_FILL: &str = "unusedFillColor";
 
 fn number(viewport: Option<u16>) -> String {
     viewport.map_or_else(|| NONE.to_owned(), |number| number.to_string())
@@ -93,6 +95,9 @@ pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Li
             if row.dimfit != 0 {
                 lines.extend([OLD_FIT.to_owned(), row.dimfit.to_string()]);
             }
+            if row.dimtfill == 0 && row.dimtfillclr != 0 {
+                lines.extend([UNUSED_FILL.to_owned(), row.dimtfillclr.to_string()]);
+            }
             (row.handle, lines)
         })
         .collect();
@@ -113,12 +118,14 @@ pub(super) fn read_row(document: &mut Document, handle: Handle, lines: &Value) -
     };
     for [name, value] in pairs {
         let (name, value) = (name.as_str()?, value.as_str()?);
-        if [SUB_UNIT, ALTERNATE_SUB_UNIT, OLD_FIT].contains(&name) {
+        if [SUB_UNIT, ALTERNATE_SUB_UNIT, OLD_FIT, UNUSED_FILL].contains(&name) {
             let style = (document.dim_styles.iter_mut()).find(|row| row.handle == handle)?;
             match name {
                 SUB_UNIT => style.dimmzf = value.parse().ok()?,
                 ALTERNATE_SUB_UNIT => style.dimaltmzf = value.parse().ok()?,
-                _ => style.dimfit = value.parse().ok()?,
+                OLD_FIT => style.dimfit = value.parse().ok()?,
+                _ if style.dimtfill == 0 => style.dimtfillclr = value.parse().ok()?,
+                _ => {}
             }
             continue;
         }

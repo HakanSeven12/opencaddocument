@@ -1383,6 +1383,16 @@ struct Export<'a> {
     paths: &'a BTreeMap<Handle, String>,
 }
 
+/// Whether `handle` is a dictionary with nothing in it but such dictionaries.
+/// The conversion has no reason to make it again.
+fn is_hollow(document: &Document, handle: Handle, depth: usize) -> bool {
+    let Some(ObjectType::Dictionary(dictionary)) = document.objects.get(&handle) else {
+        return handle.is_null();
+    };
+    let mut entries = dictionary.entries.iter();
+    depth < 8 && entries.all(|(_, entry)| is_hollow(document, *entry, depth + 1))
+}
+
 impl Export<'_> {
     fn path(&self, handle: Handle) -> String {
         record_path(self.drawing_id, handle)
@@ -1555,8 +1565,7 @@ impl Export<'_> {
         }
         // The conversion makes these again for what it puts in them.
         let standard = name == EXTENSION || name.starts_with("ACAD_");
-        let is_filled = dictionary.entries.iter().any(|(_, entry)| !entry.is_null());
-        if standard && is_filled && !self.holds(&path) {
+        if standard && !is_hollow(document, handle, 0) && !self.holds(&path) {
             return;
         }
         self.set(&path, TYPE, json!(DICTIONARY));
@@ -1570,7 +1579,9 @@ impl Export<'_> {
             None if handle.is_null() => {}
             None => self.lose(format!("{name}, a dictionary entry without an object")),
             Some(ObjectType::Dictionary(_) | ObjectType::DictionaryWithDefault(_))
-                if !self.whole && is_one_of(&CONVERTED_DICTIONARIES, name) => {}
+                if !self.whole
+                    && is_one_of(&CONVERTED_DICTIONARIES, name)
+                    && !is_hollow(document, handle, 0) => {}
             Some(ObjectType::Dictionary(_)) => self.dictionary(parent, name, handle),
             Some(ObjectType::XRecord(record)) if dwg::is_read(record) => {
                 let path = self.path(handle);

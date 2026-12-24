@@ -845,42 +845,41 @@ pub(super) fn amend(
     }
     group(&mut text, 0, "EOF");
     let mut read = read(text)?;
-    macro_rules! take {
-        ($($table:ident),*) => { $(
-            for entry in read.$table.iter().filter(|entry| amended.contains(&entry.handle)) {
-                document.$table.add_or_replace(entry.clone());
-            }
-        )* };
-    }
-    for layer in read.layers.iter_mut() {
-        if let Some(own) = document.layers.get(&layer.name) {
-            layer.material = own.material;
+    // DXF does not give the colour of a fill that is off.
+    for style in read
+        .dim_styles
+        .iter_mut()
+        .filter(|style| style.dimtfill == 0)
+    {
+        if let Some(own) = document.dim_styles.get(&style.name) {
+            style.dimtfillclr = own.dimtfillclr;
         }
     }
-    // DXF says that an entry came with a reference, and not with which. It
-    // has no group for the factors of a dimension style, and one for the old fit
-    // only up to R14.
-    macro_rules! keep {
-        ($($table:ident.$field:ident),*) => { $(
-            for entry in read.$table.iter_mut() {
-                if let Some(own) = document.$table.get(&entry.name) {
-                    entry.$field = own.$field;
+    // Styles of shape files all have no name, so each entry is found by its
+    // handle. DXF says that an entry came with a reference, and not with
+    // which. It has no group for the factors of a dimension style, and one
+    // for the old fit only up to R14.
+    macro_rules! take {
+        ($($table:ident keeps $($field:ident),+;)*) => { $(
+            let entries = read.$table.iter().filter(|entry| amended.contains(&entry.handle));
+            let mut entries: HashMap<Handle, _> =
+                entries.map(|entry| (entry.handle, entry.clone())).collect();
+            for own in document.$table.iter_mut() {
+                if let Some(mut entry) = entries.remove(&own.handle) {
+                    $( entry.$field = own.$field; )+
+                    *own = entry;
                 }
             }
         )* };
     }
-    keep!(
-        layers.xref_block_record_handle,
-        line_types.xref_block_record_handle,
-        text_styles.xref_block_record_handle,
-        dim_styles.xref_handle,
-        dim_styles.dimmzf,
-        dim_styles.dimaltmzf,
-        dim_styles.dimfit,
-        ucss.xref_handle,
-        views.xref_handle
-    );
-    take!(layers, line_types, text_styles, dim_styles, ucss, views);
+    take! {
+        layers keeps material, xref_block_record_handle;
+        line_types keeps xref_block_record_handle;
+        text_styles keeps xref_block_record_handle;
+        dim_styles keeps xref_handle, dimmzf, dimaltmzf, dimfit;
+        ucss keeps xref_handle;
+        views keeps xref_handle;
+    }
     // Windows share one name, so each is found by its handle.
     for window in document.vports.iter_mut() {
         let new = read.vports.iter().find(|new| new.handle == window.handle);

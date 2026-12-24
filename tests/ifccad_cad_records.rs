@@ -16,8 +16,8 @@ use opencaddocument::entities::{
     MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
-    ClassObject, ClassObjectData, Dictionary, Group, ObjectType, Sun, XRecord, XRecordEntry,
-    XRecordValue,
+    ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Sun, XRecord,
+    XRecordEntry, XRecordValue,
 };
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
@@ -1169,10 +1169,10 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
         kept.push(*handle);
     }
     let style = document.dim_styles.iter_mut().next().unwrap();
-    (style.dimmzf, style.dimaltmzf) = (12.0, 1.5);
-    let factors = |document: &Document| {
+    (style.dimmzf, style.dimaltmzf, style.dimtfillclr) = (12.0, 1.5, 256);
+    let settings = |document: &Document| {
         let style = document.dim_styles.iter().next().unwrap();
-        (style.dimmzf, style.dimaltmzf)
+        (style.dimmzf, style.dimaltmzf, style.dimtfillclr)
     };
 
     let layer = document.layers.get("0").unwrap().handle;
@@ -1184,7 +1184,7 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
     for handle in &kept {
         assert_eq!(opened.objects.get(handle), document.objects.get(handle));
     }
-    assert_eq!(factors(&opened), (12.0, 1.5));
+    assert_eq!(settings(&opened), (12.0, 1.5, 256));
 
     let style = drawing.multi_leader_styles.first_mut().unwrap();
     style.landing_gap *= 3.0;
@@ -1195,4 +1195,51 @@ fn styles_materials_and_suns_come_back_as_the_drawing_had_them() {
         _ => None,
     });
     assert_eq!(styles.next(), Some(gap));
+}
+
+#[test]
+fn styles_of_shape_files_have_no_name_and_all_stay() {
+    let mut document = Document::new();
+    let mut files = BTreeMap::new();
+    for file in ["nlcs.shx", "verplaatsenvan.shx"] {
+        let mut style = TextStyle::new("");
+        style.handle = document.allocate_handle();
+        (style.font_file, style.is_shape_file) = (file.into(), true);
+        style.last_height = 0.1;
+        files.insert(style.handle, file.to_owned());
+        document.text_styles.add_allow_duplicate(style);
+    }
+    let mut legend = TextStyle::new("Legend");
+    legend.handle = document.allocate_handle();
+    let legend_style = legend.handle;
+    document.text_styles.add_or_replace(legend);
+    let table = document
+        .objects
+        .values_mut()
+        .find_map(|object| match object {
+            ObjectType::TableStyle(style) => Some(style),
+            _ => None,
+        });
+    let table = table.unwrap();
+    table.data_row_style.text_style_name = "Legend".into();
+    table.data_row_style.text_style_handle = Some(legend_style);
+    table.modern_style = Some(NamedTableCellStyle {
+        name: "Table".into(),
+        ..Default::default()
+    });
+    table.modern_unknown_byte = 1;
+    let table = table.handle;
+
+    let opened = open(&save(&open(&save(&document))));
+    let styles = opened
+        .text_styles
+        .iter()
+        .filter(|style| style.is_shape_file);
+    let styles = styles.map(|style| (style.handle, style.font_file.clone()));
+    assert_eq!(styles.collect::<BTreeMap<_, _>>(), files);
+    let Some(ObjectType::TableStyle(table)) = opened.objects.get(&table) else {
+        panic!("a table style");
+    };
+    assert_eq!(table.modern_unknown_byte, 1);
+    assert_eq!(table.data_row_style.text_style_handle, Some(legend_style));
 }

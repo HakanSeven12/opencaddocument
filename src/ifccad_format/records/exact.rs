@@ -22,10 +22,28 @@ const CLASSES: [(&str, &str); 5] = [
     ("VISUALSTYLE", "AcDbVisualStyle"),
 ];
 
-/// A document of its own for the records, whatever version and classes the
-/// drawing has.
-fn apart() -> Document {
+/// A document for the records alone, whatever version and classes the drawing
+/// has. The records refer to text styles and line types of `drawing`.
+fn apart(drawing: &Document) -> Document {
     let mut document = Document::new();
+    document.objects.retain(|_, object| {
+        use ObjectType::{Dictionary, DictionaryWithDefault, Layout, MLineStyle, PlaceHolder};
+        matches!(
+            object,
+            Dictionary(_) | DictionaryWithDefault(_) | Layout(_) | MLineStyle(_) | PlaceHolder(_)
+        )
+    });
+    let left: HashSet<Handle> = document.objects.keys().copied().collect();
+    for object in document.objects.values_mut() {
+        if let ObjectType::Dictionary(dictionary) = object {
+            dictionary.entries.retain(|(_, entry)| left.contains(entry));
+        }
+    }
+    let away = |own| (Handle::new(own), Handle::new(own | 1 << 41));
+    let moves = (1..document.next_handle()).map(away).collect();
+    identity::renumber(&mut document, &moves);
+    document.text_styles.clone_from(&drawing.text_styles);
+    document.line_types.clone_from(&drawing.line_types);
     document.classes.clear();
     for (number, (name, class_name)) in (500..).zip(CLASSES) {
         let mut class = DxfClass::new(name, class_name);
@@ -177,7 +195,7 @@ pub(super) fn export(writer: &mut Writer, inexact: &BTreeSet<Handle>) -> Result<
     if inexact.is_empty() {
         return Ok(());
     }
-    let mut document = apart();
+    let mut document = apart(writer.document);
     let mut versions: HashMap<DxfVersion, Vec<Handle>> = HashMap::new();
     for handle in inexact {
         if let Some(object) = writer.document.objects.get(handle) {
@@ -233,13 +251,23 @@ pub(super) fn import(
             is_entity: false,
         })
     });
-    let mut read = dwg::read_records(&mut apart(), records, losses)?;
+    let mut read = dwg::read_records(&mut apart(document), records, losses)?;
+    let without_base: HashSet<Handle> = (drawing.table_styles.iter())
+        .filter(|style| style.settings.base_style.is_none())
+        .filter_map(|style| names.table_styles.get(&style.id).copied())
+        .collect();
     for form in &forms {
         let handle = handle_apart(form.handle);
         let new = read.iter_mut().find_map(|read| read.take(handle));
         if let (Some(mut new), Some(own)) = (new, document.objects.get_mut(&form.handle)) {
             if std::mem::discriminant(&new) == std::mem::discriminant(own) {
                 take_place(&mut new, own);
+                // The DWG writer made one up.
+                if let (ObjectType::TableStyle(style), true) =
+                    (&mut new, without_base.contains(&form.handle))
+                {
+                    style.modern_style = None;
+                }
                 *own = new;
             }
         }
