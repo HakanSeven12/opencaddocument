@@ -5,15 +5,16 @@
 use ifccad::dimension::DimensionDefinition;
 use ifccad::{
     encode_ifccad_document, load_ifccad_bytes, IfccadDocument, IfccadEntity, IfccadEntityKind,
-    IfcxNode,
+    IfccadMesh, IfcxNode,
 };
 use opencaddocument::acadrust::fields::NewField;
 #[cfg(any(feature = "civil", feature = "toolsets"))]
 use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
     AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary, ClipMode, Dimension,
-    DimensionAligned, EntityType, Face3D, Hatch, Insert, Leader, Line, MText, Mesh, MeshEdge,
-    MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text, TextHorizontalAlignment,
+    DimensionAligned, EntityType, Face3D, Hatch, Insert, InvisibleEdgeFlags, Leader, Line, MText,
+    Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray, Text,
+    TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Sun, XRecord,
@@ -22,6 +23,7 @@ use opencaddocument::objects::{
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
 use opencaddocument::{Color, Document, Dwg, Format, Handle, Ifccad, LineWeight, Vector2, Vector3};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn save(document: &Document) -> IfccadDocument {
@@ -287,6 +289,185 @@ fn meshes_keep_vertices_faces_and_creases() {
     assert_eq!(found.faces, mesh.faces);
     assert_eq!(found.edges, mesh.edges);
     assert_eq!(found.subdivision_level, 2);
+}
+
+fn corners(face: &Face3D) -> [Vector3; 4] {
+    [
+        face.first_corner,
+        face.second_corner,
+        face.third_corner,
+        face.fourth_corner,
+    ]
+}
+
+/// Four corners that are in no plane.
+fn uneven() -> [Vector3; 4] {
+    [
+        [0.0, 0.0, 1.5],
+        [4.0, 0.0, 0.1],
+        [4.0, 3.0, -2.0],
+        [0.0, 3.0, 7.25],
+    ]
+    .map(|[x, y, z]| Vector3::new(155_000.123 + x, 463_000.5 + y, z / 3.0))
+}
+
+fn entity_path(drawing: &IfccadDocument, handle: Handle) -> String {
+    format!("/cad/d{}/e{}", drawing.drawing_id, handle.value())
+}
+
+/// The mesh `handle` in the drawing, and what stands beside it.
+fn mesh_node(drawing: &IfccadDocument, handle: Handle) -> Option<(&IfccadMesh, Option<&IfcxNode>)> {
+    let entity = (drawing.model.entities.iter())
+        .filter_map(IfccadEntity::as_native)
+        .find(|entity| entity.id == handle.value())?;
+    let IfccadEntityKind::Mesh(mesh) = &entity.kind else {
+        return None;
+    };
+    let node = drawing.ifcx.nodes.get(&entity_path(drawing, handle));
+    Some((mesh, node))
+}
+
+#[test]
+fn a_face_is_a_mesh_of_one_face_and_comes_back_as_it_was() {
+    let mut document = Document::new();
+    for name in ["Maaiveld", "Talud"] {
+        let mut layer = Layer::new(name);
+        layer.handle = document.allocate_handle();
+        document.layers.add(layer).unwrap();
+    }
+    let [a, b, c, d] = uneven();
+    let odd = [a, b, b, c];
+    let mut faces = Vec::new();
+    for (index, [a, b, c, d]) in [[a, b, c, c], [c, d, a, a], [a, b, c, d], odd]
+        .into_iter()
+        .enumerate()
+    {
+        for hidden in 0..16 {
+            let hidden = InvisibleEdgeFlags::from_bits(hidden);
+            let mut face = Face3D::new(a, b, c, d).with_invisible_edges(hidden);
+            face.common.layer = ["Maaiveld", "Talud"][index % 2].into();
+            face.common.color = Color::from_index(index as i16 + 1);
+            let handle = document.add_entity(EntityType::Face3D(face.clone()));
+            faces.push((handle.unwrap(), face));
+        }
+    }
+
+    let saved = save(&document);
+    let opened = open(&save(&open(&saved)));
+
+    for (handle, face) in &faces {
+        assert!(mesh_node(&saved, *handle).is_some(), "{face:?}");
+        let Some(EntityType::Face3D(found)) = opened.get_entity(*handle) else {
+            panic!("the face {face:?}");
+        };
+        assert_eq!(corners(found), corners(face));
+        assert_eq!(found.invisible_edges, face.invisible_edges, "{face:?}");
+        assert_eq!(found.common.layer, face.common.layer);
+        assert_eq!(found.common.color, face.common.color);
+    }
+    let order = |document: &Document| -> Vec<Handle> {
+        (document.model_space_entities())
+            .map(|entity| entity.common().handle)
+            .collect()
+    };
+    assert_eq!(order(&opened), order(&document));
+}
+
+#[test]
+fn an_edited_face_leaves_nothing_of_the_old_one() {
+    let mut document = Document::new();
+    let [a, b, c, d] = uneven();
+    let hidden = InvisibleEdgeFlags::from_bits(0b1010);
+    let face = Face3D::new(a, b, c, d).with_invisible_edges(hidden);
+    let handle = document.add_entity(EntityType::Face3D(face)).unwrap();
+    let mut opened = open(&save(&document));
+    for (fourth, bits, corners, hidden) in [
+        (c, 0b1000, 3, Some(json!([2]))),
+        (c, 0, 3, None),
+        (d, 0b0100, 4, Some(json!([2]))),
+    ] {
+        let Some(EntityType::Face3D(face)) = opened.get_entity_mut(handle) else {
+            panic!("the face");
+        };
+        face.first_corner.z += 9.0;
+        face.fourth_corner = fourth;
+        face.invisible_edges = InvisibleEdgeFlags::from_bits(bits);
+        let height = face.first_corner.z;
+
+        let saved = save(&opened);
+
+        let (mesh, node) = mesh_node(&saved, handle).unwrap();
+        assert_eq!(
+            (mesh.vertices[0][2], mesh.vertices.len()),
+            (height, corners)
+        );
+        let said = node.and_then(|node| node.attributes.get("dwg::hiddenEdges"));
+        assert_eq!(said, hidden.as_ref());
+        opened = open(&saved);
+    }
+}
+
+#[test]
+fn a_mesh_of_one_face_stays_what_it_was() {
+    let mut mesh = Mesh::new();
+    mesh.vertices = uneven().to_vec();
+    mesh.faces = vec![MeshFace::new(vec![0, 1, 2, 3])];
+    let mut document = Document::new();
+    let handle = document.add_entity(EntityType::Mesh(mesh.clone())).unwrap();
+    let saved = save(&document);
+    let Some(EntityType::Mesh(found)) = open(&saved).get_entity(handle).cloned() else {
+        panic!("a mesh of CAD stays a mesh");
+    };
+    assert_eq!((found.vertices, found.faces), (mesh.vertices, mesh.faces));
+
+    for (shape, is_face) in [
+        (vec![0, 1, 2, 3], true),
+        (vec![0, 1, 2], true),
+        (vec![1, 2, 3, 0], false),
+    ] {
+        let mut others = saved.clone();
+        let attributes = json!({
+            "openaec::infra::kind": "terrain",
+            "usd::usdgeom::visibility": { "visibility": "inherited" },
+        });
+        let node = IfcxNode {
+            attributes: serde_json::from_value(attributes).unwrap(),
+            ..Default::default()
+        };
+        let path = entity_path(&others, handle);
+        others.ifcx.nodes.insert(path, node);
+        for kind in natives(&mut others) {
+            if let IfccadEntityKind::Mesh(mesh) = kind {
+                mesh.vertices.truncate(shape.len());
+                mesh.faces = vec![shape.clone()];
+            }
+        }
+
+        let opened = open(&others);
+
+        let found = opened.get_entity(handle);
+        assert_eq!(matches!(found, Some(EntityType::Face3D(_))), is_face);
+        assert_eq!(
+            mesh_node(&save(&opened), handle),
+            mesh_node(&others, handle)
+        );
+    }
+}
+
+#[test]
+fn hidden_edges_a_mesh_does_not_have_are_reported() {
+    let mut document = Document::new();
+    let handle = face(&mut document, 0b0101, true);
+    let mut saved = save(&document);
+    let path = entity_path(&saved, handle);
+    for edges in [json!([7]), json!("all")] {
+        let node = saved.ifcx.nodes.get_mut(&path).unwrap();
+        node.attributes.insert("dwg::hiddenEdges".into(), edges);
+        let opened = Ifccad.import_ifccad(&saved).unwrap();
+        assert!(!opened.losses.is_empty());
+        let found = opened.document.get_entity(handle);
+        assert!(matches!(found, Some(EntityType::Mesh(_))));
+    }
 }
 
 #[test]
@@ -1018,52 +1199,56 @@ fn a_field_in_a_text_stays_a_field() {
     ));
 }
 
-/// A face, which IFCCAD has no kind for.
-fn face(document: &mut Document) -> Handle {
+/// A face, or one that IFCCAD has no kind for: with drawing commands of its own.
+fn face(document: &mut Document, hidden_edges: u8, is_native: bool) -> Handle {
     let corner = |x, y| Vector3::new(x, y, 0.0);
-    let face = Face3D::new(
+    let mut face = Face3D::new(
         corner(0.0, 0.0),
         corner(4.0, 0.0),
         corner(4.0, 4.0),
         corner(0.0, 4.0),
-    );
+    )
+    .with_invisible_edges(InvisibleEdgeFlags::from_bits(hidden_edges));
+    face.common.graphic_data = (!is_native).then(|| vec![8, 0, 0, 0, 0, 0, 0, 0]);
     document.add_entity(EntityType::Face3D(face)).unwrap()
 }
 
 #[test]
 fn a_hatch_keeps_the_object_it_was_drawn_from() {
-    let mut document = Document::new();
-    let face = face(&mut document);
-    let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
-    let corners = corners.map(|(x, y)| Vector2::new(x, y));
-    let mut path = BoundaryPath::external();
-    path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
-        corners.to_vec(),
-        true,
-    )));
-    path.boundary_handles = vec![face];
-    let mut hatch = Hatch::new();
-    hatch.is_associative = true;
-    hatch.paths = vec![path];
-    let hatch = document
-        .add_entity(EntityType::Hatch(Box::new(hatch)))
-        .unwrap();
+    for is_native in [true, false] {
+        let mut document = Document::new();
+        let face = face(&mut document, 0b0101, is_native);
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)];
+        let corners = corners.map(|(x, y)| Vector2::new(x, y));
+        let mut path = BoundaryPath::external();
+        path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(
+            corners.to_vec(),
+            true,
+        )));
+        path.boundary_handles = vec![face];
+        let mut hatch = Hatch::new();
+        hatch.is_associative = true;
+        hatch.paths = vec![path];
+        let hatch = document
+            .add_entity(EntityType::Hatch(Box::new(hatch)))
+            .unwrap();
 
-    let opened = open(&save(&open(&save(&document))));
+        let opened = open(&save(&open(&save(&document))));
 
-    let Some(EntityType::Hatch(found)) = opened.get_entity(hatch) else {
-        panic!("the hatch")
-    };
-    assert!(found.is_associative);
-    assert_eq!(found.paths[0].boundary_handles, [face]);
+        let Some(EntityType::Hatch(found)) = opened.get_entity(hatch) else {
+            panic!("the hatch")
+        };
+        assert!(found.is_associative);
+        assert_eq!(found.paths[0].boundary_handles, [face]);
+    }
 }
 
 #[test]
 fn a_leader_at_something_that_is_no_annotation_does_not_stop_the_save() {
     let mut document = Document::new();
     let line = document.add_entity(line(0.0)).unwrap();
-    let face = face(&mut document);
-    let mut placed = vec![line, face];
+    let [native, record] = [true, false].map(|native| face(&mut document, 0, native));
+    let mut placed = vec![line, native, record];
     let mut leaders = Vec::new();
     for target in placed.clone() {
         let mut leader = Leader::from_vertices(vec![Vector3::ZERO, Vector3::new(3.0, 3.0, 0.0)]);

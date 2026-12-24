@@ -49,6 +49,11 @@ const BODY: &str = "dwg::body";
 /// The number of a shape in its file and the style that names the file: DXF
 /// only has the name, which a reader needs the file for.
 const SHAPE: &str = "dwg::shape";
+/// On a mesh that is a 3D face in CAD: the edges that are not drawn, each by
+/// the number of the vertex it starts at.
+const HIDDEN_EDGES: &str = "dwg::hiddenEdges";
+/// On a mesh of one face: that it is a mesh in CAD as well, not a 3D face.
+const MESH: &str = "MESH";
 /// On the drawing: the class table the records' type codes count in.
 const CLASSES: &str = "dwg::classes";
 /// Application data, each application's values after its name (group 1001).
@@ -663,6 +668,20 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             export.properties(path, common);
             export.reactors(path, &common.reactors, &[]);
         }
+        match entity {
+            Some(EntityType::Face3D(face)) => {
+                if let Some((_, hidden)) = mesh::face_out(face).filter(|(_, h)| !h.is_empty()) {
+                    export.set(path, HIDDEN_EDGES, json!(hidden));
+                }
+                if mesh::has_unknown_flags(face) {
+                    export.lose("edge flags of a 3DFACE that CAD does not define");
+                }
+            }
+            Some(EntityType::Mesh(mesh)) if mesh::reads_as_face(mesh) => {
+                export.set(path, TYPE, json!(MESH));
+            }
+            _ => {}
+        }
         export.owned_by(path, *handle);
         if let Some(ObjectType::Layout(layout)) = document.objects.get(handle) {
             let block = export.path(layout.block_record);
@@ -998,6 +1017,32 @@ fn picture_scale(scale: Option<ifccad::IfccadAnnotationScaleId>) -> String {
 
 fn entity_node(drawing: &IfccadDocument, id: u64) -> Option<&IfcxNode> {
     (drawing.ifcx.nodes).get(&format!("/cad/d{}/e{id}", drawing.drawing_id))
+}
+
+/// The mesh `id`, or the 3D face it is in CAD.
+pub(super) fn mesh_in(
+    drawing: &IfccadDocument,
+    id: u64,
+    mesh: &ifccad::IfccadMesh,
+    losses: &mut Losses,
+) -> EntityType {
+    let said = |name| entity_node(drawing, id)?.attributes.get(name);
+    let hidden: Option<Vec<usize>> = said(HIDDEN_EDGES).map_or(Some(Vec::new()), |edges| {
+        serde_json::from_value(edges.clone()).ok()
+    });
+    let is_mesh = said(TYPE).and_then(Value::as_str) == Some(MESH);
+    let face = (hidden.as_ref())
+        .filter(|_| !is_mesh)
+        .and_then(|hidden| mesh::face_in(mesh, hidden));
+    match face {
+        Some(face) => EntityType::Face3D(face),
+        None => {
+            if hidden.is_none_or(|hidden| !hidden.is_empty()) {
+                losses.note("the hidden edges of a mesh that is no 3D face");
+            }
+            EntityType::Mesh(mesh::mesh_in(mesh))
+        }
+    }
 }
 
 /// The block that entity `id` is drawn by, where IFCCAD does not draw it.
@@ -1788,6 +1833,9 @@ fn schema(name: &str) -> Option<Value> {
         VALUES | XDATA | HEADER | HANDLES | INSTEAD_OF | REACTORS | PROPERTIES
         | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS | STORED => texts(),
         POSITION => json!({ "dataType": "Integer" }),
+        HIDDEN_EDGES => {
+            json!({ "dataType": "Array", "arrayRestrictions": { "value": { "dataType": "Integer" } } })
+        }
         RECORD => dwg::record_schema(),
         EXACT => dwg::exact_schema(),
         CLASSES => dwg::classes_schema(),

@@ -1043,6 +1043,9 @@ fn add_in(
             Some(multi_leader::import(source, names, document, losses)?)
         }
         IfccadEntityKind::Image(source) => Some(image::image_in(source, names)?),
+        IfccadEntityKind::Mesh(source) => {
+            Some(records::mesh_in(drawing, entity.id, source, losses))
+        }
         kind => entity_in(kind, names, losses),
     };
     let Some(mut converted) = converted else {
@@ -1852,6 +1855,11 @@ impl Writer<'_> {
                 }
             }
             EntityType::Mesh(mesh) => return Ok(mesh::mesh_out(mesh)),
+            EntityType::Face3D(face) => {
+                return Ok(
+                    mesh::face_out(face).map(|(mesh, _)| IfccadEntityKind::Mesh(Box::new(mesh)))
+                );
+            }
             // One of a class of its own says more than IFCCAD has words for.
             EntityType::RasterImage(image) if image.stored_class.is_none() => {
                 return Ok(image::image_out(self, image))
@@ -2197,7 +2205,6 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
             }
             EntityType::Insert(insert)
         }
-        IfccadEntityKind::Mesh(mesh) => EntityType::Mesh(mesh::mesh_in(mesh)),
         _ => return None,
     })
 }
