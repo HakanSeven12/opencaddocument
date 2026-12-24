@@ -4,7 +4,7 @@
 //! without a description of the type here.
 
 use super::*;
-use acadrust::objects::{SortEntitiesTable, TableStyle};
+use acadrust::objects::SortEntitiesTable;
 use acadrust::tables::VPort;
 use std::io::Cursor;
 
@@ -920,15 +920,15 @@ pub(super) fn amend(
     for handle in amended {
         if let Some(mut object) = read.objects.remove(&handle) {
             // Some objects are named by their dictionary alone.
+            // The reader keeps the groups it read beside the fields it filled.
             match (&mut object, document.objects.get(&handle)) {
                 (ObjectType::MultiLeaderStyle(new), Some(ObjectType::MultiLeaderStyle(own))) => {
                     new.name = own.name.clone();
                 }
                 (ObjectType::TableStyle(new), Some(ObjectType::TableStyle(own))) => {
                     new.name = own.name.clone();
-                    clear_fills(new);
+                    new.raw_dxf_codes = None;
                 }
-                // What the reader keeps beside the fields it filled.
                 (ObjectType::Layout(new), _) => new.raw_plot_settings_codes = None,
                 _ => {}
             }
@@ -936,23 +936,6 @@ pub(super) fn amend(
         }
     }
     Ok(())
-}
-
-/// Give the rows of a table style without a fill no colour for it. The reader
-/// takes that number, 257, for red. It gives the groups it read as well.
-fn clear_fills(style: &mut TableStyle) {
-    let groups = style.raw_dxf_codes.take().unwrap_or_default();
-    let fills = groups.iter().filter(|(code, _)| *code == 63);
-    let rows = [
-        &mut style.data_row_style,
-        &mut style.title_row_style,
-        &mut style.header_row_style,
-    ];
-    for (row, (_, color)) in rows.into_iter().zip(fills) {
-        if color.trim() == "257" {
-            row.fill_color = Color::None;
-        }
-    }
 }
 
 // ---------------------------------------------------------------- reading
