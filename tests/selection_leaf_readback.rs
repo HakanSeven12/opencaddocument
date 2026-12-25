@@ -364,38 +364,10 @@ fn geometry_oracle(expected: &EntityType, actual: &EntityType, extension: &str) 
             for (v, w) in a.vertices.iter().zip(&b.vertices) {
                 point(v.location, w.location);
                 numeric(v.bulge, w.bulge);
-                if extension == "dwg" {
-                    numeric(v.start_width, w.start_width);
-                    numeric(v.end_width, w.end_width);
-                } else {
-                    // Classic DXF readback materializes inherited widths into
-                    // VERTEX records. Compare effective geometry, while DWG
-                    // above still verifies the parent/vertex field split.
-                    numeric(
-                        if v.start_width == 0.0 {
-                            a.start_width
-                        } else {
-                            v.start_width
-                        },
-                        if w.start_width == 0.0 {
-                            b.start_width
-                        } else {
-                            w.start_width
-                        },
-                    );
-                    numeric(
-                        if v.end_width == 0.0 {
-                            a.end_width
-                        } else {
-                            v.end_width
-                        },
-                        if w.end_width == 0.0 {
-                            b.end_width
-                        } else {
-                            w.end_width
-                        },
-                    );
-                }
+                // A vertex's own width of 0 stays 0 in both formats, also in a
+                // polyline with a default width.
+                numeric(v.start_width, w.start_width);
+                numeric(v.end_width, w.end_width);
                 assert_eq!(v.id, w.id);
             }
         }
