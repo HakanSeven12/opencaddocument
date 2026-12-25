@@ -18,9 +18,8 @@ use ifccad::geometry_kernel::hatch::{
     validate_hatch_classic_settings, validate_hatch_fill, validate_hatch_gradient, HatchAreaRule,
     HatchBoundary2, HatchBoundaryConstruction, HatchClassicFill, HatchClassicSettings,
     HatchCreationType, HatchDash, HatchEdge2, HatchFailureReason, HatchFill, HatchGradient,
-    HatchGradientColorMode,
-    HatchGradientType, HatchLineFamily, HatchLinePattern, HatchLoopProvenance,
-    HatchPatternDefinitionLine, DEFAULT_HATCH_JOIN_TOLERANCE,
+    HatchGradientColorMode, HatchGradientType, HatchLineFamily, HatchLinePattern,
+    HatchLoopProvenance, HatchPatternDefinitionLine, DEFAULT_HATCH_JOIN_TOLERANCE,
 };
 use ifccad::{IfccadHatch, IfccadHatchLoop};
 

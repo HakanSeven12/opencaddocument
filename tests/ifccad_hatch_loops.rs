@@ -118,7 +118,9 @@ fn an_open_loop_beside_a_closed_one_is_left_out_alone() {
     assert_eq!(loops, Some(1));
     let losses = hatch_losses(&document);
     assert!(
-        losses.iter().any(|m| m.contains("an open boundary loop left out")),
+        losses
+            .iter()
+            .any(|m| m.contains("an open boundary loop left out")),
         "{losses:?}"
     );
 }

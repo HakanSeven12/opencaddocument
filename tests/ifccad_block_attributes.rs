@@ -118,7 +118,8 @@ fn attributes_survive_physical_cad_and_strict_native_readback() {
         a.is_multiline = true;
         a.embedded_mtext = Some(Box::new(MText::with_value(
             "Room\\PSecond line",
-            Vector3::new(110., 210., 0.),
+            // Where the attribute stands: a DWG takes its place from here.
+            Vector3::new(101., 202., 0.),
         )));
     }
     for format in ["dwg", "ascii", "binary"] {

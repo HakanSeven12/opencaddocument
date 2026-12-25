@@ -364,11 +364,10 @@ fn a_field_bound_to_a_null_object_is_a_named_loss() {
         .unwrap();
     let native = Ifccad.export_ifccad(&d).unwrap();
     assert!(
-        native
-            .losses
-            .iter()
-            .any(|l| l.message.contains("AcObjProp (Parameter(12).lookupString)")
-                || l.message.contains("bound to a null object")),
+        native.losses.iter().any(
+            |l| l.message.contains("AcObjProp (Parameter(12).lookupString)")
+                || l.message.contains("bound to a null object")
+        ),
         "{:?}",
         native.losses
     );
@@ -378,5 +377,7 @@ fn a_field_bound_to_a_null_object_is_a_named_loss() {
         .entities
         .iter()
         .filter_map(|e| e.as_native())
-        .all(|e| !matches!(&e.kind, IfccadEntityKind::AttributeDefinition(a) if a.fields.is_some())));
+        .all(
+            |e| !matches!(&e.kind, IfccadEntityKind::AttributeDefinition(a) if a.fields.is_some())
+        ));
 }

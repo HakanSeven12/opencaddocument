@@ -115,9 +115,7 @@ pub(super) fn capture_group(
             // reason as a loss.
             Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
                 let source = e.source.map(|k| k.handle);
-                let own = roots
-                    .iter()
-                    .position(|r| Some(r.common().handle) == source);
+                let own = roots.iter().position(|r| Some(r.common().handle) == source);
                 let refused: Vec<(usize, SelectionError)> = match own {
                     Some(i) => vec![(i, e)],
                     // A record the roots depend on (a style, a dictionary):
@@ -148,9 +146,7 @@ pub(super) fn capture_group(
                     let dependency = e
                         .source
                         .filter(|key| key.handle != handle)
-                        .map(|key| {
-                            format!(" (dependency {:?} {:X})", key.kind, key.handle.value())
-                        })
+                        .map(|key| format!(" (dependency {:?} {:X})", key.kind, key.handle.value()))
                         .unwrap_or_default();
                     writer.losses.located_loss(
                         handle,
