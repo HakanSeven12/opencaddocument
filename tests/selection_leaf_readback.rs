@@ -324,7 +324,7 @@ fn point(v: Vector3, w: Vector3) {
     numeric(v.y, w.y);
     numeric(v.z, w.z);
 }
-fn geometry_oracle(expected: &EntityType, actual: &EntityType, extension: &str) {
+fn geometry_oracle(expected: &EntityType, actual: &EntityType) {
     match (expected, actual) {
         (EntityType::Point(a), EntityType::Point(b)) => {
             point(a.location, b.location);
@@ -357,10 +357,13 @@ fn geometry_oracle(expected: &EntityType, actual: &EntityType, extension: &str) 
             point(a.normal, b.normal);
             numeric(a.elevation, b.elevation);
             numeric(a.thickness, b.thickness);
-            if extension == "dwg" {
-                numeric(a.start_width, b.start_width);
-                numeric(a.end_width, b.end_width);
-            }
+            // The defaults give way once a vertex has a width of its own.
+            let own = |v: &opencaddocument::entities::Vertex2D| {
+                v.start_width != 0.0 || v.end_width != 0.0
+            };
+            let kept = if a.vertices.iter().any(own) { 0.0 } else { 1.0 };
+            numeric(a.start_width * kept, b.start_width);
+            numeric(a.end_width * kept, b.end_width);
             for (v, w) in a.vertices.iter().zip(&b.vertices) {
                 point(v.location, w.location);
                 numeric(v.bulge, w.bulge);
@@ -649,14 +652,14 @@ fn mixed_gallery(format: &dyn opencaddocument::Format, extension: &str) {
             let actual = reopened.get_entity(*handle).unwrap();
             assert_eq!(actual.common().owner_handle, owner);
             assert_eq!(actual.common().layer, "0");
-            geometry_oracle(expected, actual, extension);
+            geometry_oracle(expected, actual);
             if matches!(expected, EntityType::Polyline2D(_)) {
                 let direct_value = direct.get_entity(groups[index][case_index]).unwrap();
                 // Direct authored vertices have null child handles and can
                 // down-save to LWPOLYLINE. Reconstruction assigns owned child
                 // identities, so the codec retains its classic form. Compare
                 // both to the same independent expected geometry and IDs.
-                geometry_oracle(expected, direct_value, extension);
+                geometry_oracle(expected, direct_value);
                 assert!(matches!(actual, EntityType::Polyline2D(_)));
             }
             if let EntityType::Polyline2D(value) = actual {
