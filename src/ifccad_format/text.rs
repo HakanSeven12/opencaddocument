@@ -55,47 +55,6 @@ pub(super) fn picture_native_content(value: &IfccadMText) -> Vec<Paragraph> {
         .collect()
 }
 
-#[cfg(test)]
-mod picture_parser_tests {
-    use super::*;
-    #[test]
-    fn checked_grammar_rejects_uncovered_codes_and_parameters() {
-        for value in [
-            r"\Zsecret;240",
-            r"\Hbad;240",
-            r"\fArial|z9;240",
-            r"\fArial|b7;240",
-            r"\pxzz9;240",
-            r"\C999;240",
-            r"\U+ZZZZ",
-            r"\Smissing;",
-            r"\Q90;240",
-            "{unclosed",
-            "trailing\\",
-        ] {
-            assert!(picture_mtext_content(value).is_none(), "{value}");
-            assert!(
-                !parse_mtext(value).is_empty(),
-                "ordinary parsing remains lenient"
-            );
-        }
-    }
-    #[test]
-    fn checked_grammar_preserves_literals_scopes_and_complete_formatting() {
-        for value in [
-            r"literal \\Zsecret;240",
-            r"\A1;240",
-            r"{\A1;240}",
-            r"{\C1;red {\Lunderlined}\l normal}\P\pxqc;centre",
-            r"\fArial|b1|i0|c0|p34;Text",
-            r"\S1/2;",
-            r"\U+00B0",
-        ] {
-            assert_eq!(picture_mtext_content(value).unwrap(), parse_mtext(value));
-        }
-    }
-}
-
 /// MTEXT line spacing is a factor of this many text heights.
 const LINE_PITCH: f64 = 5.0 / 3.0;
 
@@ -1225,5 +1184,46 @@ fn background_in(background: &MTextBackground<IfccadColor>, height: f64, mtext: 
     if background.opacity < 1.0 {
         mtext.background_transparency =
             0x0200_0000 | (background.opacity.clamp(0.0, 1.0) * 255.0).round() as i32;
+    }
+}
+
+#[cfg(test)]
+mod picture_parser_tests {
+    use super::*;
+    #[test]
+    fn checked_grammar_rejects_uncovered_codes_and_parameters() {
+        for value in [
+            r"\Zsecret;240",
+            r"\Hbad;240",
+            r"\fArial|z9;240",
+            r"\fArial|b7;240",
+            r"\pxzz9;240",
+            r"\C999;240",
+            r"\U+ZZZZ",
+            r"\Smissing;",
+            r"\Q90;240",
+            "{unclosed",
+            "trailing\\",
+        ] {
+            assert!(picture_mtext_content(value).is_none(), "{value}");
+            assert!(
+                !parse_mtext(value).is_empty(),
+                "ordinary parsing remains lenient"
+            );
+        }
+    }
+    #[test]
+    fn checked_grammar_preserves_literals_scopes_and_complete_formatting() {
+        for value in [
+            r"literal \\Zsecret;240",
+            r"\A1;240",
+            r"{\A1;240}",
+            r"{\C1;red {\Lunderlined}\l normal}\P\pxqc;centre",
+            r"\fArial|b1|i0|c0|p34;Text",
+            r"\S1/2;",
+            r"\U+00B0",
+        ] {
+            assert_eq!(picture_mtext_content(value).unwrap(), parse_mtext(value));
+        }
     }
 }
