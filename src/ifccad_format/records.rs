@@ -80,6 +80,9 @@ const ENTRY: &str = "dwg::entry";
 /// Handles of the objects that watch a record, where its values do not say.
 const REACTORS: &str = "dwg::reactors";
 const PROPERTIES: &str = "dwg::properties";
+/// The names in a dictionary, where they do not stand in the order of the
+/// alphabet: IFCX keeps no order of children.
+const ORDER: &str = "dwg::order";
 const DIMENSION_VARIABLES: &str = "dwg::dimensionVariables";
 /// The files a drawing says it needs, nine values each.
 const FILES: &str = "dwg::fileDependencies";
@@ -892,7 +895,9 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
     let mut named = identity::named_records(document);
     named.sort();
     for (name, handle) in named {
-        let kept = !name.starts_with("OBJECT/") || standard.contains(&name);
+        let kept = !name.starts_with("OBJECT/")
+            || standard.contains(&name)
+            || identity::is_made_again(&name);
         if kept && !ids.contains(&handle.value()) {
             handles.extend([name, handle_text(handle)]);
         }
@@ -1633,6 +1638,10 @@ impl Export<'_> {
         }
         self.set(&path, TYPE, json!(DICTIONARY));
         self.set(&path, VALUES, json!(dictionary_lines(dictionary)));
+        let names = dictionary.entries.iter().map(|(name, _)| name);
+        if !names.clone().is_sorted_by_key(|name| child_name(name)) {
+            self.set(&path, ORDER, json!(names.collect::<Vec<_>>()));
+        }
         self.link(parent, &child_name(name), path);
     }
 
@@ -1850,7 +1859,9 @@ fn schema(name: &str) -> Option<Value> {
     let value = match name {
         TYPE | ENTRY | BODY | PICTURE => text(),
         VALUES | XDATA | HEADER | HANDLES | INSTEAD_OF | REACTORS | PROPERTIES
-        | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS | STORED => texts(),
+        | DIMENSION_VARIABLES | SHAPE | FILES | SOURCES | PICTURE_BLOCKS | STORED | ORDER => {
+            texts()
+        }
         POSITION => json!({ "dataType": "Integer" }),
         HIDDEN_EDGES => {
             json!({ "dataType": "Array", "arrayRestrictions": { "value": { "dataType": "Integer" } } })
@@ -2645,6 +2656,15 @@ impl<'a> Import<'a> {
         }
         if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&target) {
             dictionary.entries.extend(added);
+            if let Some(order) = node.attributes.get(ORDER).and_then(Value::as_array) {
+                let places: HashMap<_, _> = (order.iter().enumerate())
+                    .filter_map(|(place, name)| Some((name.as_str()?.to_ascii_lowercase(), place)))
+                    .collect();
+                (dictionary.entries).sort_by_cached_key(|(name, _)| {
+                    let place = places.get(&name.to_ascii_lowercase());
+                    place.copied().unwrap_or(usize::MAX)
+                });
+            }
         }
     }
 

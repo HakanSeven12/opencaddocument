@@ -18,8 +18,8 @@ use opencaddocument::entities::{
 };
 use opencaddocument::objects::{
     AssocDimensionAssociation, AssocDimensionReference, AssociativeData, AssociativeObject,
-    ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Sun, XRecord,
-    XRecordEntry, XRecordValue,
+    ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Scale, Sun,
+    XRecord, XRecordEntry, XRecordValue,
 };
 use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
 use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
@@ -121,6 +121,70 @@ fn objects_keep_their_handles_and_a_deleted_one_is_not_given_away() {
     assert_eq!(found, handles);
     assert_eq!(opened.layers.get("Riolering").unwrap().handle, layer_handle);
     assert!(opened.add_entity(line(5.0)).unwrap().value() > last.value());
+}
+
+/// The conversion makes these again from the scale that is in use.
+#[test]
+fn drawing_variables_and_the_scale_list_keep_their_handles() {
+    let mut document = Document::new();
+    let scales = document.ensure_subdictionary("ACAD_SCALELIST");
+    let mut scale = Scale::new("1:1", 1.0, 1.0);
+    scale.handle = document.allocate_handle();
+    scale.owner_handle = scales;
+    let first = scale.handle;
+    document.objects.insert(first, ObjectType::Scale(scale));
+    if let Some(ObjectType::Dictionary(list)) = document.objects.get_mut(&scales) {
+        list.add_entry("1:1", first);
+    }
+    assert!(document.set_drawing_variable("CANNOSCALE", "1:1"));
+    assert!(document.set_drawing_variable("MSLTSCALE", "1"));
+    let handles = |document: &Document| {
+        let root = document.named_objects_dictionary().unwrap();
+        let variables = root.get("AcDbVariableDictionary").unwrap();
+        let scales = root.get("ACAD_SCALELIST").unwrap();
+        let held = [variables, scales].map(|list| {
+            let held = entries(document, list).entries.iter().cloned();
+            held.collect::<BTreeMap<_, _>>()
+        });
+        (variables, scales, held)
+    };
+    let before = handles(&document);
+
+    let once = open(&save(&document));
+    let twice = open(&save(&once));
+
+    assert_eq!(handles(&once), before);
+    assert_eq!(handles(&twice), before);
+    let Some(ObjectType::Scale(scale)) = twice.objects.get(&first) else {
+        panic!("no scale");
+    };
+    assert_eq!(scale.owner_handle, scales);
+}
+
+/// An application lists what it wrote in the order it wrote it.
+#[test]
+fn a_dictionary_keeps_the_order_of_its_entries() {
+    let mut document = Document::new();
+    let own = document.ensure_subdictionary("OPENINFRA");
+    let written = ["VIEW", "SITE", "a/b", "INDEX"];
+    for name in written {
+        let mut record = record(name);
+        record.handle = document.allocate_handle();
+        record.owner = own;
+        if let Some(ObjectType::Dictionary(own)) = document.objects.get_mut(&own) {
+            own.add_entry(name, record.handle);
+        }
+        document
+            .objects
+            .insert(record.handle, ObjectType::XRecord(record));
+    }
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let root = opened.named_objects_dictionary().unwrap();
+    let own = entries(&opened, root.get("OPENINFRA").unwrap());
+    let names: Vec<_> = own.entries.iter().map(|(name, _)| name).collect();
+    assert_eq!(names, written);
 }
 
 #[test]

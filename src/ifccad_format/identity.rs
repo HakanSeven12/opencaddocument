@@ -170,6 +170,16 @@ impl Identities {
         document
     }
 
+    /// Give the objects the conversion made again the handles they had.
+    pub(super) fn settle_objects(&self, document: &mut Document) {
+        let moves = named_records(document)
+            .into_iter()
+            .filter(|(name, _)| is_made_again(name))
+            .filter_map(|(name, handle)| Some((handle, *self.known.get(&name.to_lowercase())?)))
+            .collect();
+        renumber(document, &moves);
+    }
+
     /// Give the records of a layout just added the handles the drawing has
     /// for them.
     pub(super) fn settle_layout(&self, document: &mut Document, name: &str) {
@@ -493,6 +503,13 @@ fn is_fixed(name: &str) -> bool {
         .any(|own| name.starts_with(&own.to_lowercase()))
 }
 
+/// Whether the conversion makes the object of this name again from what
+/// IFCCAD says: the list of annotation scales, and the drawing variables.
+pub(super) fn is_made_again(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "object/acad_scalelist" || name.starts_with("object/acdbvariabledictionary")
+}
+
 /// What a CAD document holds besides the objects IFCCAD numbers, by names a
 /// next conversion finds it back under.
 pub(super) fn named_records(document: &Document) -> Vec<(String, Handle)> {
@@ -692,6 +709,11 @@ pub(super) fn renumber(document: &mut Document, moves: &HashMap<Handle, Handle>)
                         .iter_mut()
                         .for_each(|(_, entry)| at(entry));
                 }
+                ObjectType::DictionaryVariable(variable) => {
+                    at(&mut variable.handle);
+                    at(&mut variable.owner_handle);
+                }
+                ObjectType::Scale(scale) => at(&mut scale.owner_handle),
                 ObjectType::PlaceHolder(holder) => {
                     at(&mut holder.handle);
                     at(&mut holder.owner);

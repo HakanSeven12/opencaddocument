@@ -490,6 +490,7 @@ impl Ifccad {
                 .map(|(owner, paper)| (paper.id, *owner))
                 .collect(),
         };
+        names.identities.settle_objects(&mut document);
         records::import(drawing, &mut document, &placed, &mut losses)?;
         let (losses, remarks) = losses.into_parts();
         Ok(IfccadImportOutcome {
