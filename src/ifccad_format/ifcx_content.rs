@@ -15,6 +15,7 @@
 //! goes, into a copy, a block or another drawing. In the file the node stands
 //! once, however many objects draw it.
 
+use super::identity::Identities;
 use super::*;
 use acadrust::objects::{Dictionary, ObjectType, XRecord, XRecordEntry, XRecordValue};
 use acadrust::xdata::{ExtendedDataRecord, XDataValue};
@@ -287,49 +288,59 @@ pub(super) fn held(document: &Document) -> Vec<Handle> {
         .collect()
 }
 
-pub(super) fn write(document: &mut Document, file: &File, nodes: &[(&str, IfcxNode)]) {
+pub(super) fn write(
+    document: &mut Document,
+    identities: &Identities,
+    file: &File,
+    nodes: &[(&str, IfcxNode)],
+) {
     if *file == File::default() && nodes.is_empty() {
         return;
     }
-    let content = document.ensure_subdictionary(DICTIONARY);
-    let mut entries = Vec::new();
+    let root = document.ensure_named_objects_dictionary();
+    let own = |document: &mut Document, name: &str| {
+        let name = format!("OBJECT/{DICTIONARY}{name}");
+        identities.own(document, &name)
+    };
+    let mut content = Dictionary::new();
+    content.handle = own(document, "");
+    content.owner = root;
     if *file != File::default() {
-        entries.push((FILE.to_owned(), add(document, content, FILE, xrecord(file))));
+        let handle = own(document, &format!("/{FILE}"));
+        add(document, &mut content, FILE, handle, xrecord(file));
     }
     if !nodes.is_empty() {
         let mut dictionary = Dictionary::new();
-        let handle = document.allocate_handle();
-        dictionary.handle = handle;
-        dictionary.owner = content;
+        dictionary.handle = own(document, &format!("/{NODES}"));
+        dictionary.owner = content.handle;
         dictionary.hard_owner = true;
-        dictionary.entries = nodes
-            .iter()
-            .enumerate()
-            .map(|(index, (path, node))| {
-                let beside = Beside {
-                    path: (*path).into(),
-                    node: std::borrow::Cow::Borrowed(node),
-                };
-                let name = (index + 1).to_string();
-                let record = add(document, handle, &name, xrecord(&beside));
-                (name, record)
-            })
-            .collect();
-        document
-            .objects
-            .insert(handle, ObjectType::Dictionary(dictionary));
-        entries.push((NODES.to_owned(), handle));
+        for (index, (path, node)) in nodes.iter().enumerate() {
+            let beside = Beside {
+                path: (*path).into(),
+                node: std::borrow::Cow::Borrowed(node),
+            };
+            let (name, handle) = ((index + 1).to_string(), document.allocate_handle());
+            add(document, &mut dictionary, &name, handle, xrecord(&beside));
+        }
+        content.add_entry(NODES, dictionary.handle);
+        (document.objects).insert(dictionary.handle, ObjectType::Dictionary(dictionary));
     }
-    if let Some(ObjectType::Dictionary(content)) = document.objects.get_mut(&content) {
-        content.entries = entries;
+    if let Some(ObjectType::Dictionary(root)) = document.objects.get_mut(&root) {
+        root.insert(DICTIONARY, content.handle);
     }
+    (document.objects).insert(content.handle, ObjectType::Dictionary(content));
 }
 
-fn add(document: &mut Document, owner: Handle, name: &str, mut record: XRecord) -> Handle {
-    record.handle = document.allocate_handle();
-    record.owner = owner;
+fn add(
+    document: &mut Document,
+    dictionary: &mut Dictionary,
+    name: &str,
+    handle: Handle,
+    mut record: XRecord,
+) {
+    record.handle = handle;
+    record.owner = dictionary.handle;
     record.name = name.to_owned();
-    let handle = record.handle;
+    dictionary.add_entry(name, handle);
     document.objects.insert(handle, ObjectType::XRecord(record));
-    handle
 }

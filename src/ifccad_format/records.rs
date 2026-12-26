@@ -781,6 +781,7 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             false,
         );
         if export.holds(&path) {
+            export.order(&path, root);
             export.link(&prefix, ROOT, path);
         }
     }
@@ -1628,9 +1629,7 @@ impl Export<'_> {
                 _ => self.entry(&path, entry_name, *entry),
             }
         }
-        if name != EXTENSION {
-            self.data(&path, handle, None, false);
-        }
+        self.data(&path, handle, None, false);
         // The conversion makes these again for what it puts in them.
         let standard = name == EXTENSION || name.starts_with("ACAD_");
         if standard && !is_hollow(document, handle, 0) && !self.holds(&path) {
@@ -1638,11 +1637,15 @@ impl Export<'_> {
         }
         self.set(&path, TYPE, json!(DICTIONARY));
         self.set(&path, VALUES, json!(dictionary_lines(dictionary)));
+        self.order(&path, dictionary);
+        self.link(parent, &child_name(name), path);
+    }
+
+    fn order(&mut self, path: &str, dictionary: &Dictionary) {
         let names = dictionary.entries.iter().map(|(name, _)| name);
         if !names.clone().is_sorted_by_key(|name| child_name(name)) {
-            self.set(&path, ORDER, json!(names.collect::<Vec<_>>()));
+            self.set(path, ORDER, json!(names.collect::<Vec<_>>()));
         }
-        self.link(parent, &child_name(name), path);
     }
 
     fn entry(&mut self, parent: &str, name: &str, handle: Handle) {
@@ -2246,7 +2249,7 @@ pub(super) fn import(
             Some((path.as_str(), import.content(path).or(authored_empty)?))
         })
         .collect();
-    ifcx_content::write(document, &file, &beside);
+    ifcx_content::write(document, import.identities, &file, &beside);
     dxf::finish(document, std::mem::take(&mut import.spelled));
     stored::import(drawing, document, placed, import.losses);
     for edited in dxf::amend_entities(document, &partial)? {
@@ -2546,6 +2549,7 @@ impl<'a> Import<'a> {
             self.set_extension(document, handle, target);
             self.moved.insert(Handle::new(id), target);
             self.entries(document, dictionary, target);
+            self.data(document, path, target);
         }
         let Some(own) = self.content(path) else {
             return;
@@ -2656,15 +2660,14 @@ impl<'a> Import<'a> {
         }
         if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&target) {
             dictionary.entries.extend(added);
-            if let Some(order) = node.attributes.get(ORDER).and_then(Value::as_array) {
-                let places: HashMap<_, _> = (order.iter().enumerate())
-                    .filter_map(|(place, name)| Some((name.as_str()?.to_ascii_lowercase(), place)))
-                    .collect();
-                (dictionary.entries).sort_by_cached_key(|(name, _)| {
-                    let place = places.get(&name.to_ascii_lowercase());
-                    place.copied().unwrap_or(usize::MAX)
-                });
-            }
+            let order = node.attributes.get(ORDER).and_then(Value::as_array);
+            let places: HashMap<_, _> = (order.into_iter().flatten().enumerate())
+                .filter_map(|(place, name)| Some((name.as_str()?.to_ascii_lowercase(), place)))
+                .collect();
+            (dictionary.entries).sort_by_cached_key(|(name, _)| {
+                let place = places.get(&name.to_ascii_lowercase()).copied();
+                (place.unwrap_or(usize::MAX), child_name(name))
+            });
         }
     }
 

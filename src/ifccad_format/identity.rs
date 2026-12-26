@@ -720,10 +720,6 @@ pub(super) fn renumber(document: &mut Document, moves: &HashMap<Handle, Handle>)
                     at(&mut variable.owner_handle);
                 }
                 ObjectType::Scale(scale) => at(&mut scale.owner_handle),
-                ObjectType::XRecord(record) => {
-                    at(&mut record.handle);
-                    at(&mut record.owner);
-                }
                 ObjectType::PlaceHolder(holder) => {
                     at(&mut holder.handle);
                     at(&mut holder.owner);

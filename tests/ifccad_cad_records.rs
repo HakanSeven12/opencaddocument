@@ -138,6 +138,9 @@ fn drawing_variables_and_the_scale_list_keep_their_handles() {
     }
     assert!(document.set_drawing_variable("CANNOSCALE", "1:1"));
     assert!(document.set_drawing_variable("MSLTSCALE", "1"));
+    document.set_object_xdata_record(scales, data("OPENINFRA"));
+    let on_scales = document.ensure_extension_dictionary(scales);
+    let rule = add_record(&mut document, on_scales, "RULE", "0.25");
     let handles = |document: &Document| {
         let root = document.named_objects_dictionary().unwrap();
         let variables = root.get("AcDbVariableDictionary").unwrap();
@@ -159,6 +162,10 @@ fn drawing_variables_and_the_scale_list_keep_their_handles() {
         panic!("no scale");
     };
     assert_eq!(scale.owner_handle, scales);
+    let kept = twice.object_xdata(scales).unwrap();
+    assert_eq!(kept.records(), [data("OPENINFRA")]);
+    assert_eq!(twice.extension_dictionary_handle(scales), Some(on_scales));
+    assert_eq!(entries(&twice, on_scales).get("RULE"), Some(rule));
 }
 
 /// An application lists what it wrote in the order it wrote it.
@@ -168,15 +175,7 @@ fn a_dictionary_keeps_the_order_of_its_entries() {
     let own = document.ensure_subdictionary("OPENINFRA");
     let written = ["VIEW", "SITE", "a/b", "INDEX"];
     for name in written {
-        let mut record = record(name);
-        record.handle = document.allocate_handle();
-        record.owner = own;
-        if let Some(ObjectType::Dictionary(own)) = document.objects.get_mut(&own) {
-            own.add_entry(name, record.handle);
-        }
-        document
-            .objects
-            .insert(record.handle, ObjectType::XRecord(record));
+        add_record(&mut document, own, name, name);
     }
 
     let opened = open(&save(&open(&save(&document))));
@@ -258,8 +257,18 @@ fn dictionaries_and_records_stay_in_the_drawing_and_on_objects() {
     let layer = document.layers.get("0").unwrap().handle;
     let on_layer = document.ensure_extension_dictionary(layer);
     let rule = add_record(&mut document, on_layer, "RULE", "0.25");
+    let layouts = document.get_subdictionary("ACAD_LAYOUT").unwrap();
+    for dictionary in [own, on_entity, on_layer, layouts] {
+        document.set_object_xdata_record(dictionary, data("OPENINFRA"));
+    }
 
-    let opened = open(&save(&document));
+    let opened = open(&save(&open(&save(&document))));
+
+    for dictionary in [own, on_entity, on_layer, layouts] {
+        let kept = opened.object_xdata(dictionary).unwrap();
+        assert_eq!(kept.records(), [data("OPENINFRA")]);
+    }
+    assert_eq!(opened.get_subdictionary("ACAD_LAYOUT"), Some(layouts));
 
     assert_eq!(opened.get_subdictionary("OPENINFRA"), Some(own));
     assert_eq!(entries(&opened, own).get("SITE"), Some(site));
