@@ -503,11 +503,17 @@ fn is_fixed(name: &str) -> bool {
         .any(|own| name.starts_with(&own.to_lowercase()))
 }
 
-/// Whether the conversion makes the object of this name again from what
-/// IFCCAD says: the list of annotation scales, and the drawing variables.
+/// Whether the conversion makes the object of this name again: the list of
+/// annotation scales, the drawing variables, and what is kept of the file.
 pub(super) fn is_made_again(name: &str) -> bool {
     let name = name.to_lowercase();
-    name == "object/acad_scalelist" || name.starts_with("object/acdbvariabledictionary")
+    let mut steps = name.split('/');
+    steps.next() == Some("object")
+        && match steps.next() {
+            Some("acad_scalelist") => steps.next().is_none(),
+            Some("acdbvariabledictionary" | "ifcx") => true,
+            _ => false,
+        }
 }
 
 /// What a CAD document holds besides the objects IFCCAD numbers, by names a
@@ -714,6 +720,10 @@ pub(super) fn renumber(document: &mut Document, moves: &HashMap<Handle, Handle>)
                     at(&mut variable.owner_handle);
                 }
                 ObjectType::Scale(scale) => at(&mut scale.owner_handle),
+                ObjectType::XRecord(record) => {
+                    at(&mut record.handle);
+                    at(&mut record.owner);
+                }
                 ObjectType::PlaceHolder(holder) => {
                     at(&mut holder.handle);
                     at(&mut holder.owner);

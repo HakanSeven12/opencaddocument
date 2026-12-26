@@ -619,8 +619,21 @@ fn content_of_other_ifcx_schemas_survives_editing() {
 
     let mut opened = open(&drawing);
     opened.add_entity(line(1.0)).unwrap();
-    let saved = save(&open(&save(&opened)));
+    let once = open(&save(&opened));
+    let saved = save(&once);
 
+    let kept = |document: &Document| {
+        let own = document.get_subdictionary("IFCX").unwrap();
+        let held = entries(document, own).entries.clone();
+        let file = entries(document, own).get("FILE").unwrap();
+        let Some(ObjectType::XRecord(record)) = document.objects.get(&file) else {
+            panic!("no record of the file");
+        };
+        assert_eq!((record.handle, record.owner), (file, own));
+        (own, held)
+    };
+    assert_eq!(kept(&once), kept(&opened));
+    assert_eq!(kept(&open(&saved)), kept(&opened));
     assert_eq!(saved.ifcx.header, drawing.ifcx.header);
     assert_eq!(saved.ifcx.nodes[&entity], drawing.ifcx.nodes[&entity]);
     assert_eq!(saved.ifcx.nodes[thing], beside);
