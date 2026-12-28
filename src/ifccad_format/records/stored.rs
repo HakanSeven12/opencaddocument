@@ -1,14 +1,15 @@
 //! Values a CAD file keeps although they follow from others: the size of a
 //! text as last drawn, the point a centred text begins at, the middle of a
-//! dimension text. No program that reads IFCCAD needs them, and no message is
-//! due over them, but one that reads the CAD file finds what was there.
+//! dimension text, the codes a text was typed with. No program that reads
+//! IFCCAD needs them, and no message is due over them, but one that reads the
+//! CAD file finds what was there.
 //!
 //! Each is written only where opening the drawing would give another value,
 //! with a digest of what it follows from (see [`source`]). After an edit in
 //! IFCX that digest no longer fits, and the value is left out instead of
 //! coming back stale.
 use super::*;
-use acadrust::entities::{AttributeEntity, MText};
+use acadrust::entities::{AttributeEntity, MText, MultiLeaderAnnotContext};
 use acadrust::objects::{MTextContext, ObjectContextKind};
 use ifccad::{IfccadAttributeAnnotationContext, IfccadDimensionGraphicsKind as Part};
 use source::{Names, Source};
@@ -68,6 +69,9 @@ const MIDDLE: &str = "middle";
 const FLAGS: &str = "flags";
 /// The text of a dimension that shows what it measures: empty or `<>`.
 const MEASURED: &str = "measured";
+/// A text as it was typed, where IFCCAD says the same in other codes.
+const TYPED: &str = "typed";
+const TYPED_LINE: &str = "typedLine";
 /// The one line that stands for an attribute of more lines.
 const LINE: &str = "line";
 /// How a spline without fit points was drawn.
@@ -113,9 +117,30 @@ macro_rules! points {
     }};
 }
 
+fn of_line(value: &str) -> Option<(&'static str, String)> {
+    (text::respelled_text(value) != value).then(|| (TYPED_LINE, value.to_owned()))
+}
+
+fn of_markup(value: &str, column_type: i16) -> Option<(&'static str, String)> {
+    (text::respelled_mtext(value, column_type != 0) != value).then(|| (TYPED, value.to_owned()))
+}
+
+/// Give a text the codes it was typed with, if it still says that.
+fn give_line(text: &mut String, typed: &str) {
+    if text::respelled_text(typed) == *text {
+        typed.clone_into(text);
+    }
+}
+
+fn give_markup(text: &mut String, column_type: i16, typed: &str) {
+    if text::respelled_mtext(typed, column_type != 0) == *text {
+        typed.clone_into(text);
+    }
+}
+
 fn of_mtext(text: &MText) -> Stored {
     let size = [text.extents_width, text.extents_height];
-    let mut stored = Stored::new();
+    let mut stored = Stored::from_iter(of_markup(&text.value, text.column_data.column_type));
     if size != [0.0; 2] {
         stored.push((EXTENTS, numbers(size)));
     }
@@ -126,11 +151,12 @@ fn of_mtext(text: &MText) -> Stored {
 }
 
 macro_rules! of_attribute {
-    ($attribute:expr) => {{
+    ($attribute:expr, $value:ident) => {{
         use acadrust::entities::attribute_definition::{
             HorizontalAlignment as H, VerticalAlignment as V,
         };
         let mut stored = points!($attribute, H, V, $attribute.alignment_point);
+        stored.extend(of_line(&$attribute.$value));
         stored.extend(
             $attribute
                 .embedded_mtext
@@ -147,16 +173,24 @@ macro_rules! of_attribute {
     }};
 }
 
+fn of_leader(shown: &MultiLeaderAnnotContext) -> Option<(&'static str, String)> {
+    (shown.has_text_contents)
+        .then(|| of_markup(&shown.text_string, shown.column_type))
+        .flatten()
+}
+
 fn of_entity(entity: &EntityType, is_part: bool) -> Stored {
     match entity {
         EntityType::Text(text) => {
             use acadrust::entities::{TextHorizontalAlignment as H, TextVerticalAlignment as V};
-            points!(
+            let mut stored = points!(
                 text,
                 H,
                 V,
                 text.alignment_point.unwrap_or(text.insertion_point)
-            )
+            );
+            stored.extend(of_line(&text.value));
+            stored
         }
         EntityType::MText(text) => {
             let mut stored = of_mtext(text);
@@ -164,7 +198,7 @@ fn of_entity(entity: &EntityType, is_part: bool) -> Stored {
             stored.retain(|(name, _)| is_part || *name != ANNOTATIVE);
             stored
         }
-        EntityType::AttributeDefinition(definition) => of_attribute!(definition),
+        EntityType::AttributeDefinition(definition) => of_attribute!(definition, default_value),
         EntityType::Dimension(dimension) => {
             let base = dimension.base();
             let mut stored = Stored::new();
@@ -179,6 +213,7 @@ fn of_entity(entity: &EntityType, is_part: bool) -> Stored {
             }
             stored
         }
+        EntityType::MultiLeader(leader) => Stored::from_iter(of_leader(&leader.context)),
         EntityType::Spline(spline) if spline.fit_points.is_empty() => {
             match [spline.knot_parameterization, spline.dwg_flags1] {
                 [0, 1] => Stored::new(),
@@ -193,29 +228,37 @@ fn give_mtext(text: &mut MText, name: &str, value: &str) -> Option<()> {
     match name {
         EXTENTS => [text.extents_width, text.extents_height] = read_numbers(value)?,
         ANNOTATIVE => text.is_annotative = true,
+        TYPED => give_markup(&mut text.value, text.column_data.column_type, value),
         _ => return None,
     }
     Some(())
 }
 
 macro_rules! give_attribute {
-    ($attribute:expr, $name:expr, $value:expr) => {
+    ($attribute:expr, $field:ident, $name:expr, $value:expr) => {
         match $name {
             INSERTION => $attribute.insertion_point = point_of($value)?,
             ALIGNMENT => $attribute.alignment_point = point_of($value)?,
+            TYPED_LINE => give_line(&mut $attribute.$field, $value),
             LINE => $attribute.single_line_value = Some($value.to_owned()),
             _ => give_mtext($attribute.embedded_mtext.as_mut()?, $name, $value)?,
         }
     };
 }
 
+fn give_leader(shown: &mut MultiLeaderAnnotContext, typed: &str) {
+    give_markup(&mut shown.text_string, shown.column_type, typed);
+}
+
 fn give_entity(entity: &mut EntityType, name: &str, value: &str) -> Option<()> {
     match (entity, name) {
         (EntityType::Text(text), INSERTION) => text.insertion_point = point_of(value)?,
         (EntityType::Text(text), ALIGNMENT) => text.alignment_point = Some(point_of(value)?),
+        (EntityType::Text(text), TYPED_LINE) => give_line(&mut text.value, value),
+        (EntityType::MultiLeader(leader), TYPED) => give_leader(&mut leader.context, value),
         (EntityType::MText(text), _) => give_mtext(text, name, value)?,
         (EntityType::AttributeDefinition(definition), _) => {
-            give_attribute!(definition, name, value);
+            give_attribute!(definition, default_value, name, value);
         }
         (EntityType::Dimension(dimension), _) => {
             let base = dimension.base_mut();
@@ -362,6 +405,15 @@ impl Form<'_> {
                 source.paragraphs(text);
                 source.room(context.presentation.as_ref()?);
             }
+            (IfccadEntityKind::MultiLeader(value), Place::Own) => {
+                source.paragraphs(&value.presentation.content.m_text.as_ref()?.text);
+            }
+            (IfccadEntityKind::MultiLeader(value), Place::Scale(scale)) => {
+                let contexts = &value.annotation.as_ref()?.contexts;
+                let context = contexts.iter().find(|c| c.key.scale_id.0 == scale)?;
+                let shown = context.presentation.as_ref()?;
+                source.paragraphs(&shown.content.m_text.as_ref()?.text);
+            }
             (IfccadEntityKind::Dimension(value), Place::Own) => source.dimension(value),
             (IfccadEntityKind::Dimension(value), Place::Picture(index)) => {
                 return part_digest(value.graphics.as_ref()?.parts.get(index), names);
@@ -411,7 +463,7 @@ fn stored(
     known: &Known,
 ) -> Vec<(Place, Stored)> {
     let own = match attribute {
-        Some(attribute) => of_attribute!(attribute),
+        Some(attribute) => of_attribute!(attribute, value),
         None => of_entity(entity, false),
     };
     let mut all = vec![(Place::Own, own)];
@@ -433,6 +485,8 @@ fn stored(
                     (Place::ScalePicture(scale, index), of_entity(part, true))
                 }));
             }
+        } else if let ObjectContextKind::MLeader(shown) = &context.kind {
+            all.push((Place::Scale(scale), Stored::from_iter(of_leader(shown))));
         } else if let Some(text) = context_text(&mut context.kind.clone()) {
             let size = [text.extents_width, text.extents_height];
             if size != [0.0; 2] {
@@ -584,6 +638,10 @@ fn give(
                 else {
                     return None;
                 };
+                if let ObjectContextKind::MLeader(shown) = &mut context.kind {
+                    give_leader(shown, value);
+                    continue;
+                }
                 let text = context_text(&mut context.kind)?;
                 [text.extents_width, text.extents_height] = read_numbers(value)?;
                 continue;
@@ -605,7 +663,7 @@ fn give(
             (Some(own), EntityType::Insert(insert)) => {
                 let mut attributes = insert.attributes.iter_mut();
                 let attribute = attributes.find(|attribute| attribute.common.handle == own)?;
-                give_attribute!(attribute, name, value);
+                give_attribute!(attribute, value, name, value);
             }
             (_, target) => give_entity(target, name, value)?,
         }

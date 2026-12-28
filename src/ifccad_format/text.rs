@@ -121,6 +121,11 @@ pub(super) fn text_value(runs: &[TextRun]) -> String {
     out
 }
 
+/// How a TEXT value is spelled after a stay in IFCCAD.
+pub(super) fn respelled_text(value: &str) -> String {
+    text_value(&text_runs(value))
+}
+
 enum Percent {
     Toggle(usize),
     Char(char),
@@ -173,6 +178,23 @@ fn push_percent_safe(out: &mut String, text: &str, mut push: impl FnMut(&mut Str
 pub(super) fn parse_mtext(value: &str) -> Vec<Paragraph> {
     parse_mtext_checked(value).0
 }
+
+/// How MTEXT markup is spelled after a stay in IFCCAD.
+pub(super) fn respelled_mtext(value: &str, has_columns: bool) -> String {
+    let mut content = parse_mtext(value);
+    if !has_columns {
+        drop_column_breaks(&mut content);
+    }
+    emit_mtext(&Format::default(), &ParagraphFormat::default(), &content)
+}
+
+/// A text without columns has nothing to break.
+fn drop_column_breaks(content: &mut [Paragraph]) {
+    for paragraph in content {
+        (paragraph.inlines).retain(|inline| !matches!(inline, MTextInline::ColumnBreak));
+    }
+}
+
 fn parse_mtext_checked(value: &str) -> (Vec<Paragraph>, bool) {
     let s: Vec<char> = value.chars().collect();
     let mut paragraphs = vec![Paragraph::default()];
@@ -855,11 +877,7 @@ pub(super) fn mtext_out(writer: &mut Writer, mtext: &MText) -> Option<IfccadEnti
         writer.losses.note("MText codes");
     }
     if columns.is_none() {
-        for paragraph in &mut content {
-            paragraph
-                .inlines
-                .retain(|inline| !matches!(inline, MTextInline::ColumnBreak));
-        }
+        drop_column_breaks(&mut content);
     }
     let paragraph_format = ParagraphFormat {
         line_spacing: spacing_out(mtext),

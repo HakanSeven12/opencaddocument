@@ -260,7 +260,7 @@ fn value_in(v: &IfccadAttributeValue, n: &Names, l: &mut Losses) -> Option<Attri
         appearance_in(&m.appearance, n, &mut t.common, l);
         t.common.invisible = !m.visible;
         t.common.linetype_scale = m.line_pattern_scale;
-        if a.value != t.value {
+        if text::respelled_mtext(&a.value, t.column_data.column_type != 0) != t.value {
             l.note(format!("attribute {} outer fallback will be normalized to active embedded MText by physical CAD storage; native keeps both",v.tag));
         }
         a.is_multiline = true;

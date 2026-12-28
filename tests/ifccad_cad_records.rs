@@ -3,6 +3,7 @@
 #![cfg(feature = "ifccad")]
 
 use ifccad::dimension::DimensionDefinition;
+use ifccad::text::MTextInline;
 use ifccad::{
     encode_ifccad_document, load_ifccad_bytes, IfccadDocument, IfccadEntity, IfccadEntityKind,
     IfccadMesh, IfcxNode,
@@ -13,8 +14,8 @@ use opencaddocument::classes::aec::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
     AttributeDefinition, AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary,
     ClipMode, Dimension, DimensionAligned, EntityType, Face3D, Hatch, Helix, Insert,
-    InvisibleEdgeFlags, Leader, Line, MText, Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge,
-    PolylineFlags, RasterImage, Ray, Text, TextHorizontalAlignment,
+    InvisibleEdgeFlags, Leader, Line, MText, MTextFlag, Mesh, MeshEdge, MeshFace, MultiLeader,
+    Polyline3D, PolylineEdge, PolylineFlags, RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     AssocDimensionAssociation, AssocDimensionReference, AssociativeData, AssociativeObject,
@@ -1668,6 +1669,77 @@ fn a_text_keeps_the_values_that_follow_from_it_until_it_is_edited() {
     assert_eq!(edited.0, Vector3::new(110.0, 4.5, 0.0));
     assert_eq!(edited.1, [0.0; 2]);
     assert_ne!((edited.2, edited.3), (middle, "<>".into()));
+}
+
+#[test]
+fn a_text_comes_back_with_the_codes_it_was_typed_with() {
+    let mut document = Document::new();
+    let markup = [
+        "\\A1;distance 6.4 mm",
+        "{\\A1;in braces}",
+        "\\PHeader\\P\\PValue:\t\\S1/2;\\P",
+        "\\C1;red \\H0.7x;small\\H1.4286x; 90%%d \\U+00D8 ^J end",
+        "\\fArial|b1|i0|c0|p34;Bold \\Lunder\\l and\\~more",
+        "\\pi-2,l2,t4;1.\ttab\\Pno column \\N to break",
+    ];
+    for text in markup {
+        let paragraph = MText::with_value(text, Vector3::ZERO);
+        (document.add_entity(EntityType::MText(Box::new(paragraph)))).unwrap();
+        let leader = MultiLeader::with_text(text, Vector3::ZERO, vec![Vector3::ZERO]);
+        (document.add_entity(EntityType::MultiLeader(Box::new(leader)))).unwrap();
+    }
+    for text in ["45%%d %%c160 %%p2", "%%uunder%%u %%UOnce more", "\\A1;"] {
+        let line = Text::with_value(text, Vector3::ZERO);
+        document.add_entity(EntityType::Text(line)).unwrap();
+        let definition = AttributeDefinition::new("TAG".into(), "?".into(), text.into());
+        (document.add_entity(EntityType::AttributeDefinition(definition))).unwrap();
+    }
+    let mut several = AttributeDefinition::new("LINES".into(), "?".into(), markup[0].into());
+    several.is_multiline = true;
+    several.mtext_flag = MTextFlag::MultiLine;
+    several.embedded_mtext = Some(Box::new(MText::with_value(markup[0], Vector3::ZERO)));
+    (document.add_entity(EntityType::AttributeDefinition(several))).unwrap();
+    let typed = |document: &Document| -> Vec<String> {
+        let texts = document.entities().flat_map(|entity| match entity {
+            EntityType::Text(text) => vec![text.value.clone()],
+            EntityType::MText(text) => vec![text.value.clone()],
+            EntityType::MultiLeader(leader) => vec![leader.context.text_string.clone()],
+            EntityType::AttributeDefinition(definition) => {
+                let several = definition.embedded_mtext.as_ref();
+                let several = several.map(|text| text.value.clone());
+                Vec::from_iter(
+                    [definition.default_value.clone()]
+                        .into_iter()
+                        .chain(several),
+                )
+            }
+            _ => vec![],
+        });
+        texts.collect()
+    };
+
+    let mut drawing = save(&open(&save(&open(&save(&document)))));
+    assert_eq!(typed(&open(&drawing)), typed(&document));
+
+    let red = "\\C1;red";
+    let mut document = Document::new();
+    let paragraph = MText::with_value(red, Vector3::ZERO);
+    (document.add_entity(EntityType::MText(Box::new(paragraph)))).unwrap();
+    drawing = save(&document);
+    for kind in natives(&mut drawing) {
+        let IfccadEntityKind::MText(text) = kind else {
+            continue;
+        };
+        for inline in &mut text.content[0].inlines {
+            if let MTextInline::Run {
+                character_format, ..
+            } = inline
+            {
+                character_format.color = None;
+            }
+        }
+    }
+    assert_eq!(typed(&open(&drawing)), ["red"]);
 }
 
 #[test]
