@@ -9,12 +9,12 @@ use ifccad::{
 };
 use opencaddocument::acadrust::fields::NewField;
 #[cfg(any(feature = "civil", feature = "toolsets"))]
-use opencaddocument::classes::civil::{add_cogo_point, cogo_points};
+use opencaddocument::classes::aec::civil::{add_cogo_point, cogo_points};
 use opencaddocument::entities::{
     AttributeDefinition, AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary,
-    ClipMode, Dimension, DimensionAligned, EntityType, Face3D, Hatch, Insert, InvisibleEdgeFlags,
-    Leader, Line, MText, Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge, RasterImage, Ray,
-    Text, TextHorizontalAlignment,
+    ClipMode, Dimension, DimensionAligned, EntityType, Face3D, Hatch, Helix, Insert,
+    InvisibleEdgeFlags, Leader, Line, MText, Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge,
+    RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     AssocDimensionAssociation, AssocDimensionReference, AssociativeData, AssociativeObject,
@@ -848,6 +848,7 @@ fn an_image_of_a_class_of_its_own_keeps_that_class_and_what_it_adds() {
         type_code: 0,
         reference_forms: [None, None],
         tail: vec![true, false, true, true],
+        online_map: None,
     }));
     let handle = document.add_entity(EntityType::RasterImage(image)).unwrap();
     let document = Dwg.read(&Dwg.write(&document).unwrap().0).unwrap().0;
@@ -1845,4 +1846,38 @@ fn a_file_saved_before_still_gives_its_stored_values() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn a_helix_keeps_the_points_it_was_fitted_through() {
+    let mut document = Document::new();
+    let turn = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+    let points = |lift: f64| {
+        let steps = turn.iter().zip([0.0, 1.0, 2.0, 3.0]);
+        steps
+            .map(|((x, y), step)| Vector3::new(*x, *y, step * lift))
+            .collect()
+    };
+    let mut helix = Helix::new();
+    helix.spline.degree = 3;
+    helix.spline.control_points = points(0.3);
+    helix.spline.knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    helix.spline.fit_points = points(1.0 / 3.0);
+    helix.spline.knot_parameterization = 1;
+    // Made by its fit points, with a parametrisation of its own.
+    helix.spline.dwg_flags1 = 1 | 8;
+    let handle = document
+        .add_entity(EntityType::Helix(Box::new(helix)))
+        .unwrap();
+    let spline = |document: &Document| match document.get_entity(handle) {
+        Some(EntityType::Helix(helix)) => helix.spline.clone(),
+        other => panic!("a helix, not {other:?}"),
+    };
+
+    let opened = open(&save(&open(&save(&document))));
+
+    let (found, made) = (spline(&opened), spline(&document));
+    assert_eq!(found.fit_points, made.fit_points);
+    assert_eq!(found.control_points, made.control_points);
+    assert_eq!(found.knot_parameterization, 1);
 }

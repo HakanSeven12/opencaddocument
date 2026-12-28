@@ -1301,6 +1301,7 @@ fn cad_part(
             a.block_name.clone_from(&b.block_name)
         }
         (EntityType::Polyline3D(a), EntityType::Polyline3D(b)) => {
+            // The end record's handle names it in its file and is no content.
             a.seqend_handle = b.seqend_handle;
             for (a, b) in a.vertices.iter_mut().zip(&b.vertices) {
                 a.handle = b.handle;

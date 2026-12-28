@@ -4,6 +4,7 @@
 //! without a description of the type here.
 
 use super::*;
+use acadrust::entities::{Dimension, Spline};
 use acadrust::objects::SortEntitiesTable;
 use acadrust::tables::VPort;
 use std::io::Cursor;
@@ -78,7 +79,7 @@ pub(super) fn spell_out(
     }
     let text = write(&part)?;
     let sections = sections(&text);
-    let records = records(&sections, |handle| {
+    let records = records(&part, &sections, |handle| {
         objects.contains(handle) || entities.contains(handle)
     });
     let standard = write(&Document::new())?;
@@ -96,8 +97,9 @@ pub(super) fn spell_out(
     Ok(Spelling { header, records })
 }
 
-/// The records of the objects and entities that are `wanted`.
+/// The records of the objects and entities of `document` that are `wanted`.
 fn records(
+    document: &Document,
     sections: &[(&str, Pairs<'_>)],
     wanted: impl Fn(&Handle) -> bool,
 ) -> HashMap<Handle, Record> {
@@ -108,10 +110,61 @@ fn records(
             let (_, handle) = pairs.iter().find(|(code, _)| *code == 5)?;
             let handle = parse_handle(handle).filter(&wanted)?;
             let kind = kind.to_owned();
-            let values = own_values(&pairs);
+            let mut values = own_values(&pairs);
+            if let Some(entity) = document.get_entity(handle) {
+                add_unwritten(&mut values, entity);
+            }
             Some((handle, Record { kind, values }))
         })
         .collect()
+}
+
+/// Add what the reader knows and the writer leaves out, because AutoCAD
+/// refuses it or makes another curve of it.
+fn add_unwritten(values: &mut Lines, entity: &EntityType) {
+    let slant = |angle: f64| {
+        let mut groups = Lines::new();
+        let degrees = angle.to_degrees();
+        // The one the reader makes the same angle of.
+        let near = [degrees, degrees.next_up(), degrees.next_down()];
+        let exact = near.into_iter().find(|near| near.to_radians() == angle);
+        if angle != 0.0 {
+            push(&mut groups, 52, real(exact.unwrap_or(degrees)));
+        }
+        ("AcDbAlignedDimension", groups)
+    };
+    let fit = |spline: &Spline| {
+        let mut groups = Lines::new();
+        push(&mut groups, 74, spline.fit_points.len().to_string());
+        for point in &spline.fit_points {
+            push_point(&mut groups, 11, [point.x, point.y, point.z]);
+        }
+        ("AcDbSpline", groups)
+    };
+    let (subclass, groups) = match entity {
+        EntityType::Dimension(dimension) => match &**dimension {
+            Dimension::Aligned(aligned) => slant(aligned.ext_line_rotation),
+            Dimension::Linear(linear) => slant(linear.ext_line_rotation),
+            _ => return,
+        },
+        EntityType::Spline(spline) => fit(spline),
+        EntityType::Helix(helix) => fit(&helix.spline),
+        _ => return,
+    };
+    let unwritten: HashSet<i32> = told(&groups).iter().map(|(code, _)| *code).collect();
+    let (mut completed, mut inside) = (Lines::new(), "");
+    for (code, value) in told(values) {
+        if code == 100 {
+            inside = value;
+        }
+        if inside != subclass || !unwritten.contains(&code) {
+            push(&mut completed, code, value);
+        }
+        if (code, value) == (100, subclass) {
+            completed.extend_from_slice(&groups);
+        }
+    }
+    *values = completed;
 }
 
 /// Have a draw order table written as it is. The writer would leave out the
@@ -667,7 +720,9 @@ fn entity_records(
         }
     }
     let text = write(&part)?;
-    Ok(records(&sections(&text), |handle| handles.contains(handle)))
+    Ok(records(&part, &sections(&text), |handle| {
+        handles.contains(handle)
+    }))
 }
 
 /// Give the entities back what IFCCAD does not say of them. Returns the kinds

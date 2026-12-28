@@ -12,7 +12,20 @@ pub(super) fn validate_source_shape(value: &Polyline2D) -> Result<(), &'static s
     {
         return Err("fitted, mesh or nonplanar POLYLINE detail is outside selection coverage");
     }
+    if has_child_attachments(value) {
+        return Err("XDATA, reactors or an extension dictionary attached to a VERTEX or SEQEND is outside selection coverage");
+    }
     Ok(())
+}
+
+/// Whether a VERTEX or the SEQEND carries XDATA, reactors or an extension
+/// dictionary of its own.
+pub(crate) fn has_child_attachments(value: &Polyline2D) -> bool {
+    let children = value.vertices.iter().map(|v| &v.subentity);
+    children
+        .chain([&value.seqend_data])
+        .flatten()
+        .any(|data| !data.is_empty())
 }
 
 pub(super) fn owned_handles(value: &Polyline2D) -> impl Iterator<Item = Handle> + '_ {
@@ -102,4 +115,28 @@ pub(crate) fn prepare(
         return Err("nonfinite translated POLYLINE geometry");
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::{SubentityData, Vertex2D};
+
+    /// What a child record has attached is refused, not dropped.
+    #[test]
+    fn a_polyline_with_an_attached_child_is_not_captured() {
+        let mut line = Polyline2D::new();
+        line.vertices = vec![Vertex2D::new(crate::Vector3::ZERO)];
+        line.seqend_data = Some(Box::default());
+        assert!(validate_source_shape(&line).is_ok());
+        let attached = SubentityData {
+            reactors: vec![Handle::new(1)],
+            ..Default::default()
+        };
+        line.vertices[0].subentity = Some(Box::new(attached.clone()));
+        assert!(validate_source_shape(&line).is_err());
+        line.vertices[0].subentity = None;
+        line.seqend_data = Some(Box::new(attached));
+        assert!(validate_source_shape(&line).is_err());
+    }
 }

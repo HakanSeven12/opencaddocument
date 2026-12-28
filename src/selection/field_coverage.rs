@@ -179,6 +179,8 @@ fn check_polyline2d(value: &crate::entities::Polyline2D) {
         normal: _,
         vertices: _,
         seqend_handle: _,
+        seqend_data: _,
+        seqend_line_weight: _,
     } = value;
     for vertex in &value.vertices {
         let crate::entities::Vertex2D {
@@ -190,6 +192,8 @@ fn check_polyline2d(value: &crate::entities::Polyline2D) {
             curve_tangent: _,
             id: _,
             handle: _,
+            subentity: _,
+            line_weight: _,
         } = vertex;
     }
 }

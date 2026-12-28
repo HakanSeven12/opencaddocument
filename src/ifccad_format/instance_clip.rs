@@ -86,9 +86,9 @@ fn exact_projection(factors: &[IfccadAffineFactor]) -> Result<Matrix4, Error> {
         });
     }
     let mut result = Matrix4::identity();
-    for (row, values) in result.m.iter_mut().zip(&product) {
-        for (cell, value) in row.iter_mut().zip(values) {
-            let (value, changed) = rounded(value)?;
+    for (row, exact_row) in result.m.iter_mut().zip(&product) {
+        for (cell, exact_value) in row.iter_mut().zip(exact_row) {
+            let (value, changed) = rounded(exact_value)?;
             if changed {
                 return Err("native clip factor chain has no exact binary64 CAD projection; refusing rounded matrix baking".into());
             }
