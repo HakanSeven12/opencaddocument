@@ -10,6 +10,7 @@
 
 use super::*;
 use acadrust::document::FileDependency;
+use acadrust::entities::SubentityData;
 use acadrust::objects::{
     Dictionary, DictionaryCloningFlags, MLineStyle, ObjectType, XRecord, XRecordEntry,
     XRecordValue, XRecordValueType,
@@ -24,12 +25,16 @@ use std::collections::{btree_map::Entry, BTreeSet, HashSet};
 mod dwg;
 mod dxf;
 mod exact;
+mod parts;
 mod properties;
 mod settings;
 mod source;
 mod stored;
 
+use parts::Attached;
+
 pub(super) use dwg::references;
+pub(super) use parts::{has_own_points, number as number_parts};
 pub(super) use stored::export as export_stored;
 
 const NAMESPACE: &str = "dwg::";
@@ -608,7 +613,8 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
         if matches!(object, ObjectType::Dictionary(_)) {
             continue;
         }
-        if let Some(owner) = document.object_owner(*handle) {
+        let owner = document.object_owner(*handle);
+        if let Some(owner) = owner.filter(|owner| !owner.is_null()) {
             owned.entry(owner).or_default().push(*handle);
         }
     }
@@ -695,6 +701,9 @@ pub(super) fn export(writer: &mut Writer) -> Result<(), Error> {
             _ => {}
         }
         export.owned_by(path, *handle);
+        if let Some(entity) = entity {
+            export.parts(path, entity);
+        }
         if let Some(ObjectType::Layout(layout)) = document.objects.get(handle) {
             let block = export.path(layout.block_record);
             export.data(&block, layout.block_record, None, false);
@@ -1607,6 +1616,27 @@ impl Export<'_> {
         }
     }
 
+    /// What is attached to the vertices, faces and end of the entity at `path`.
+    /// None of it becomes IFCCAD.
+    fn parts(&mut self, path: &str, entity: &EntityType) {
+        let outer = std::mem::replace(&mut self.whole, true);
+        for Attached { name, handle, data } in parts::attached(entity) {
+            let part = self.path(handle);
+            let common = EntityCommon {
+                extended_data: data.extended_data,
+                xdictionary_handle: data.xdictionary_handle,
+                ..EntityCommon::new()
+            };
+            self.data(&part, handle, Some(&common), false);
+            self.reactors(&part, &data.reactors, &[]);
+            self.owned_by(&part, handle);
+            if self.holds(&part) {
+                self.link(path, &name, part);
+            }
+        }
+        self.whole = outer;
+    }
+
     /// Dictionary `handle` as the child `name` of `parent`, unless the
     /// conversion already covers all it holds.
     fn dictionary(&mut self, parent: &str, name: &str, handle: Handle) {
@@ -1695,9 +1725,12 @@ impl Export<'_> {
         self.whole = true;
         for entity in omitted {
             let path = self.path(entity.handle);
-            let common = document.get_entity(entity.handle).map(EntityType::common);
-            self.data(&path, entity.handle, common, false);
+            let kept = document.get_entity(entity.handle);
+            self.data(&path, entity.handle, kept.map(EntityType::common), false);
             self.owned_by(&path, entity.handle);
+            if let Some(kept) = kept {
+                self.parts(&path, kept);
+            }
         }
         let mut objects = HashSet::new();
         self.reach(&mut objects, 0);
@@ -2134,6 +2167,7 @@ pub(super) fn import(
                 attributes.map(|attribute| (attribute.common.handle, insert.common.handle))
             })
             .collect(),
+        parts: BTreeMap::new(),
         spelled: Vec::new(),
         placed_nodes: HashSet::new(),
         watched: Vec::new(),
@@ -2172,6 +2206,7 @@ pub(super) fn import(
         }
         import.data(document, path, handle);
         import.owned(document, node);
+        import.parts(document, node, handle);
         if let Some((_, path)) = node
             .children
             .get(LAYOUT_BLOCK)
@@ -2295,7 +2330,33 @@ pub(super) fn import(
             document.add_object_reactor(handle, *watcher);
         }
     }
+    for (handle, part) in std::mem::take(&mut import.parts) {
+        let entity = document.get_entity_mut(part.entity);
+        let part = Attached {
+            name: part.name.to_owned(),
+            handle,
+            data: SubentityData {
+                extended_data: part.common.extended_data,
+                reactors: part.common.reactors,
+                xdictionary_handle: part.common.xdictionary_handle,
+            },
+        };
+        if entity
+            .and_then(|entity| parts::attach(entity, part))
+            .is_none()
+        {
+            (import.losses).note("what was attached to a vertex that is no longer there");
+        }
+    }
     Ok(())
+}
+
+/// A part of an entity, until all of that entity is in place.
+struct Part<'a> {
+    entity: Handle,
+    name: &'a str,
+    /// Only what is attached to it.
+    common: EntityCommon,
 }
 
 /// Put the fields that came as records in the list a drawing updates them from.
@@ -2327,6 +2388,7 @@ struct Import<'a> {
     identities: &'a identity::Identities,
     /// The insert of each block attribute, which no lookup by handle finds.
     inserts: HashMap<Handle, Handle>,
+    parts: BTreeMap<Handle, Part<'a>>,
     spelled: Vec<dxf::Spelled>,
     /// The nodes an object of the document stands for.
     placed_nodes: HashSet<&'a str>,
@@ -2434,10 +2496,13 @@ impl<'a> Import<'a> {
     }
 
     fn common_mut<'d>(
-        &self,
+        &'d mut self,
         document: &'d mut Document,
         handle: Handle,
     ) -> Option<&'d mut EntityCommon> {
+        if let Some(part) = self.parts.get_mut(&handle) {
+            return Some(&mut part.common);
+        }
         let Some(insert) = self.inserts.get(&handle) else {
             return document.get_entity_mut(handle).map(EntityType::common_mut);
         };
@@ -2453,7 +2518,7 @@ impl<'a> Import<'a> {
 
     /// Add application data; what the conversion itself wrote stands.
     fn attach_xdata(
-        &self,
+        &mut self,
         document: &mut Document,
         handle: Handle,
         records: Vec<ExtendedDataRecord>,
@@ -2478,7 +2543,7 @@ impl<'a> Import<'a> {
         }
     }
 
-    fn extension(&self, document: &mut Document, handle: Handle) -> Option<Handle> {
+    fn extension(&mut self, document: &mut Document, handle: Handle) -> Option<Handle> {
         let dictionary = match self.common_mut(document, handle) {
             Some(common) => common.xdictionary_handle,
             None => document.extension_dictionary_handle(handle),
@@ -2486,7 +2551,7 @@ impl<'a> Import<'a> {
         dictionary.filter(|dictionary| document.objects.contains_key(dictionary))
     }
 
-    fn set_extension(&self, document: &mut Document, handle: Handle, dictionary: Handle) {
+    fn set_extension(&mut self, document: &mut Document, handle: Handle, dictionary: Handle) {
         if let Some(common) = self.common_mut(document, handle) {
             common.xdictionary_handle = Some(dictionary);
         }
@@ -2756,6 +2821,25 @@ impl<'a> Import<'a> {
         self.data(document, path, id);
     }
 
+    /// What `node` attaches to the parts of the entity at `entity`.
+    fn parts(&mut self, document: &mut Document, node: &'a IfcxNode, entity: Handle) {
+        for (name, child) in &node.children {
+            let Some((id, path)) = self.record(child).filter(|_| parts::is_part(name)) else {
+                continue;
+            };
+            let handle = (self.identities).place(document, Domain::Record, id, None);
+            let common = EntityCommon::new();
+            let part = Part {
+                entity,
+                name,
+                common,
+            };
+            self.parts.insert(handle, part);
+            self.data(document, path, handle);
+            self.owned(document, &self.nodes[path]);
+        }
+    }
+
     /// The records an object owns outside any dictionary.
     fn owned(&mut self, document: &mut Document, node: &'a IfcxNode) {
         for (name, path) in &node.children {
@@ -2768,6 +2852,7 @@ impl<'a> Import<'a> {
                 continue;
             }
             let is_place = [EXTENSION, LAYOUT_BLOCK, LAYOUT_SHEET].contains(&name.as_str())
+                || parts::is_part(name)
                 || is_table(name)
                 || is_row(name);
             if is_place || node.attributes.contains_key(POSITION) {
@@ -2830,6 +2915,7 @@ impl<'a> Import<'a> {
             document.add_entity(entity)?;
             self.data(document, path, handle);
             self.owned(document, &self.nodes[path]);
+            self.parts(document, &self.nodes[path], handle);
             kept.push((position, handle));
         }
         let own: HashSet<Handle> = kept.iter().map(|(_, handle)| *handle).collect();

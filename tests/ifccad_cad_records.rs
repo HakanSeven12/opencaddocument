@@ -14,15 +14,15 @@ use opencaddocument::entities::{
     AttributeDefinition, AttributeEntity, BoundaryEdge, BoundaryPath, Circle, ClipBoundary,
     ClipMode, Dimension, DimensionAligned, EntityType, Face3D, Hatch, Helix, Insert,
     InvisibleEdgeFlags, Leader, Line, MText, Mesh, MeshEdge, MeshFace, Polyline3D, PolylineEdge,
-    RasterImage, Ray, Text, TextHorizontalAlignment,
+    PolylineFlags, RasterImage, Ray, Text, TextHorizontalAlignment,
 };
 use opencaddocument::objects::{
     AssocDimensionAssociation, AssocDimensionReference, AssociativeData, AssociativeObject,
     ClassObject, ClassObjectData, Dictionary, Group, NamedTableCellStyle, ObjectType, Scale, Sun,
     XRecord, XRecordEntry, XRecordValue,
 };
-use opencaddocument::tables::{BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
-use opencaddocument::xdata::{ExtendedDataRecord, XDataValue};
+use opencaddocument::tables::{AppId, BlockRecord, Layer, LineType, TextStyle, Ucs, VPort, View};
+use opencaddocument::xdata::{ExtendedData, ExtendedDataRecord, XDataValue};
 use opencaddocument::{
     CheckedProxyGraphicRecord, CheckedProxyGraphics, Color, Document, Dwg, Format, Handle, Ifccad,
     LineWeight, ProxyGraphicCommand, Vector2, Vector3,
@@ -1845,6 +1845,369 @@ fn a_file_saved_before_still_gives_its_stored_values() {
             }
             _ => {}
         }
+    }
+}
+
+/// A 2D polyline, a fitted one that IFCCAD has no form for, a 3D polyline, two
+/// meshes and an insert with an attribute, as a DWG file holds them. Each has
+/// data, a watcher and a dictionary on its second point and on its end.
+fn with_data_on_points() -> Document {
+    use opencaddocument::entities::{
+        PolyfaceFace, PolyfaceMesh, PolyfaceVertex, PolygonMeshEntity, PolygonMeshVertex,
+        Polyline2D, SubentityData, Vertex2D,
+    };
+    let mut document = Document::new();
+    document.app_ids.add(AppId::new("SURVEY")).unwrap();
+    let root = document.ensure_named_objects_dictionary();
+    let watcher = add_record(&mut document, root, "WATCHER", "clay");
+    let mut attach = |name: &str| {
+        let mut entries = Dictionary::new();
+        entries.handle = document.allocate_handle();
+        let dictionary = entries.handle;
+        (document.objects).insert(dictionary, ObjectType::Dictionary(entries));
+        add_record(&mut document, dictionary, "NOTE", name);
+        let mut attached = SubentityData {
+            reactors: vec![watcher],
+            xdictionary_handle: Some(dictionary),
+            ..Default::default()
+        };
+        attached.extended_data.add_record(data("SURVEY"));
+        attached
+    };
+    let corners =
+        [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)].map(|(x, y)| Vector3::new(x, y, 0.0));
+
+    let mut flat = Polyline2D::new();
+    flat.vertices = corners.map(Vertex2D::new).to_vec();
+    flat.vertices[1].subentity = Some(Box::new(attach("corner of a flat line")));
+    flat.vertices[2].line_weight = LineWeight::Value(50);
+    flat.seqend_data = Some(Box::new(attach("end of a flat line")));
+    let mut fitted = Polyline2D::new();
+    fitted.flags = PolylineFlags::CURVE_FIT;
+    fitted.vertices = corners.map(Vertex2D::new).to_vec();
+    fitted.vertices[1].subentity = Some(Box::new(attach("corner of a fitted line")));
+    let mut spatial = Polyline3D::from_points(corners.to_vec());
+    spatial.vertices[1].subentity = Some(Box::new(attach("corner of a spatial line")));
+    spatial.seqend_data = Some(Box::new(attach("end of a spatial line")));
+    let mut net = PolygonMeshEntity::new();
+    (net.m_vertex_count, net.n_vertex_count) = (2, 2);
+    net.vertices = corners.map(PolygonMeshVertex::at).to_vec();
+    let mut faces = PolyfaceMesh::from_data(
+        corners.map(PolyfaceVertex::new).to_vec(),
+        vec![PolyfaceFace::quad(1, 2, 3, 4)],
+    );
+    for (common, name) in [
+        (&mut net.vertices[1].common, "corner of a net"),
+        (&mut faces.vertices[1].common, "corner of a mesh"),
+        (&mut faces.faces[0].common, "face of a mesh"),
+    ] {
+        let attached = attach(name);
+        common.extended_data = attached.extended_data;
+        common.reactors = attached.reactors;
+        common.xdictionary_handle = attached.xdictionary_handle;
+    }
+    net.seqend_data = Some(Box::new(attach("end of a net")));
+    faces.seqend_data = Some(Box::new(attach("end of a mesh")));
+    let mut insert = Insert::new("MARK", Vector3::ZERO);
+    let label = AttributeEntity::new("LABEL".into(), "A1".into());
+    insert.attributes.push(label);
+    insert.seqend_data = Some(Box::new(attach("end of an insert")));
+
+    document
+        .block_records
+        .add(BlockRecord::new("MARK"))
+        .unwrap();
+    for entity in [
+        EntityType::Polyline2D(flat),
+        EntityType::Polyline2D(fitted),
+        EntityType::Polyline3D(spatial),
+        EntityType::PolygonMesh(net),
+        EntityType::PolyfaceMesh(faces),
+        EntityType::Insert(insert),
+    ] {
+        document.add_entity(entity).unwrap();
+    }
+    document
+}
+
+/// What is attached to each part of each entity: the handle of the part, the
+/// application data, the watchers and the note in its dictionary.
+fn data_on_points(document: &Document) -> Vec<(Handle, String)> {
+    let mut all = Vec::new();
+    let mut add = |handle: Handle, data: &ExtendedData, reactors: &[Handle], dictionary| {
+        let Some(dictionary) = dictionary else {
+            return;
+        };
+        let note = &document.objects[&entries(document, dictionary).get("NOTE").unwrap()];
+        let ObjectType::XRecord(note) = note else {
+            panic!("the note is a record");
+        };
+        let said = format!("{:?} {reactors:?} {:?}", data.records(), note.entries);
+        all.push((handle, said));
+    };
+    for entity in document.entities() {
+        let mut commons = Vec::new();
+        let mut parts = Vec::new();
+        let (end, attached) = match entity {
+            EntityType::Polyline2D(line) => {
+                parts.extend(line.vertices.iter().map(|v| (v.handle, &v.subentity)));
+                (line.seqend_handle, &line.seqend_data)
+            }
+            EntityType::Polyline3D(line) => {
+                parts.extend(line.vertices.iter().map(|v| (v.handle, &v.subentity)));
+                (line.seqend_handle, &line.seqend_data)
+            }
+            EntityType::PolygonMesh(mesh) => {
+                commons.extend(mesh.vertices.iter().map(|v| &v.common));
+                (mesh.seqend_handle, &mesh.seqend_data)
+            }
+            EntityType::PolyfaceMesh(mesh) => {
+                commons.extend(mesh.vertices.iter().map(|v| &v.common));
+                commons.extend(mesh.faces.iter().map(|f| &f.common));
+                (mesh.seqend_handle, &mesh.seqend_data)
+            }
+            EntityType::Insert(insert) => (insert.seqend_handle, &insert.seqend_data),
+            _ => continue,
+        };
+        parts.push((end.unwrap_or_default(), attached));
+        for (handle, data) in parts {
+            if let Some(data) = data {
+                add(
+                    handle,
+                    &data.extended_data,
+                    &data.reactors,
+                    data.xdictionary_handle,
+                );
+            }
+        }
+        for common in commons {
+            add(
+                common.handle,
+                &common.extended_data,
+                &common.reactors,
+                common.xdictionary_handle,
+            );
+        }
+    }
+    all.sort();
+    all
+}
+
+#[test]
+fn data_on_the_points_and_ends_of_lines_meshes_and_inserts_comes_back() {
+    let dwg = |document: &Document| Dwg.read(&Dwg.write(document).unwrap().0).unwrap().0;
+    let made = with_data_on_points();
+    assert_eq!(data_on_points(&open(&save(&made))).len(), 11);
+
+    let document = dwg(&made);
+    let attached = data_on_points(&document);
+    assert_eq!(attached.len(), 11);
+    let once = open(&save(&document));
+    assert_eq!(data_on_points(&once), attached);
+    let weights = |document: &Document| -> Vec<LineWeight> {
+        let lines = document.entities().filter_map(|entity| match entity {
+            EntityType::Polyline2D(line) => Some(line.vertices.iter().map(|v| v.line_weight)),
+            _ => None,
+        });
+        lines.flatten().collect()
+    };
+    assert!(weights(&document).contains(&LineWeight::Value(50)));
+    assert_eq!(weights(&once), weights(&document));
+    let twice = dwg(&open(&save(&dwg(&once))));
+    assert_eq!(data_on_points(&twice), attached);
+}
+
+#[test]
+fn application_names_and_dimension_styles_keep_what_their_tables_say() {
+    let mut document = Document::new();
+    let mut block = BlockRecord::new("NEIGHBOUR");
+    block.flags.is_xref = true;
+    block.xref_path = "neighbour.dwg".into();
+    block.handle = document.allocate_handle();
+    let reference = block.handle;
+    document.block_records.add(block).unwrap();
+    let mut application = AppId::new("NEIGHBOUR|SURVEY");
+    application.handle = document.allocate_handle();
+    application.xref_dependent = true;
+    application.xref_resolved = true;
+    application.xref_block_record_handle = reference;
+    document.app_ids.add(application.clone()).unwrap();
+    let style = document.dim_styles.iter().next().unwrap().handle;
+    document.header.dimstyle_control_pointers = vec![style, style];
+
+    let opened = open(&save(&document));
+
+    assert_eq!(opened.app_ids.get("NEIGHBOUR|SURVEY"), Some(&application));
+    assert_eq!(opened.header.dimstyle_control_pointers, [style, style]);
+}
+
+#[cfg(any(feature = "aec", feature = "toolsets"))]
+#[test]
+fn property_sets_come_back_with_their_definition() {
+    use opencaddocument::classes::aec::property_set::{
+        add_property_set_definition, attach_property_sets, property_set_definitions, property_sets,
+        NewProperty, PropertyKind, PropertyValue,
+    };
+    let mut document = Document::new();
+    let pipe = document.add_entity(line(1.0)).unwrap();
+    let property = NewProperty {
+        name: "Material".into(),
+        description: String::new(),
+        kind: PropertyKind::Text,
+        default: PropertyValue::Text("PVC".into()),
+    };
+    let definition =
+        add_property_set_definition(&mut document, "Pipes", "", &["AcDbLine"], &[property])
+            .unwrap();
+    let concrete = vec![(0, PropertyValue::Text("beton é".into()))];
+    attach_property_sets(&mut document, definition, &[(pipe, concrete)]).unwrap();
+    let document = Dwg.read(&Dwg.write(&document).unwrap().0).unwrap().0;
+    assert_eq!(property_sets(&document, pipe).len(), 1);
+
+    let opened = open(&save(&document));
+
+    assert_eq!(toolset_records(&opened), toolset_records(&document));
+    let read = Dwg.read(&Dwg.write(&opened).unwrap().0).unwrap().0;
+    assert_eq!(
+        property_set_definitions(&read),
+        property_set_definitions(&document)
+    );
+    assert_eq!(property_sets(&read, pipe), property_sets(&document, pipe));
+}
+
+/// The objects of a drawing the library has got fields for, one of each kind
+/// with every field set.
+#[test]
+fn objects_of_lisp_solid_history_and_surfaces_keep_every_field() {
+    use opencaddocument::objects::*;
+    let mut document = Document::new();
+    let root = document.ensure_named_objects_dictionary();
+    let layer = document.layers.iter().next().unwrap().handle;
+    let class = |value| ObjectType::ClassObject(ClassObject::new(value));
+    let associative = |name: &str, class: &str, data| {
+        let mut object = AssociativeObject::new(name, class);
+        object.data = data;
+        ObjectType::Associative(object)
+    };
+    let step = |operation: SolidHistoryOperation| {
+        let (name, class) = operation.class_names().unwrap();
+        let mut object = DynamicBlockObject::new(name, class);
+        object.data = DynamicBlockData::SolidHistoryNode(operation);
+        ObjectType::DynamicBlock(object)
+    };
+    let objects = [
+        class(ClassObjectData::VisualLispData(VisualLispData {
+            flags: -64512,
+            values: vec![VisualLispValue::Real(2.5), VisualLispValue::Object(layer)],
+            text: "((&VLO-R . 0) (&VLO-E . 1))".into(),
+        })),
+        associative(
+            "ACDBASSOCPERSSUBENTMANAGER",
+            "AcDbAssocPersSubentManager",
+            AssociativeData::PersSubentManager(AssocPersSubentManager {
+                class_version: 2,
+                markers: [3, 0, 2],
+                last_id: 5,
+                steps: vec![AssocPersSubentStep {
+                    kind: 8,
+                    status: 1,
+                    ids: vec![4, 5],
+                    integers: vec![7],
+                    reals: vec![0.25, 0.75],
+                }],
+                values: vec![1, 2],
+                final_flag: true,
+            }),
+        ),
+        associative(
+            "ACDBASSOCTRIMMINGPATHACTIONPARAM",
+            "AcDbAssocTrimmingPathActionParam",
+            AssociativeData::TrimmingPathActionParam(AssocTrimmingPathActionParam {
+                class_version: 1,
+                direction: Vector3::new(0.0, 0.6, 0.8),
+                option: 2,
+                ..Default::default()
+            }),
+        ),
+        associative(
+            "ACDBASSOCTRIMMINGBODYACTIONPARAM",
+            "AcDbAssocTrimmingBodyActionParam",
+            AssociativeData::TrimmingBodyActionParam(Box::new(AssocTrimmingBodyActionParam {
+                face_class_version: 1,
+                index: 7,
+                class_version: 1,
+                option: 3,
+                ..Default::default()
+            })),
+        ),
+        step(SolidHistoryOperation::SubentColor(Box::new(
+            SolidHistorySubentColor {
+                operation_major: 33,
+                operation_minor: 29,
+                ordinal: 1,
+                operand: 2,
+                enabled: true,
+                color: Color::Rgb {
+                    r: 10,
+                    g: 20,
+                    b: 30,
+                },
+                ..Default::default()
+            },
+        ))),
+        step(SolidHistoryOperation::SubentMaterial(Box::new(
+            SolidHistorySubentMaterial {
+                operation_major: 33,
+                operation_minor: 29,
+                ordinal: 1,
+                operand: 2,
+                material: layer,
+                ..Default::default()
+            },
+        ))),
+    ];
+    let mut names = Vec::new();
+    for (index, mut object) in objects.into_iter().enumerate() {
+        let handle = document.allocate_handle();
+        match &mut object {
+            ObjectType::ClassObject(object) => object.handle = handle,
+            ObjectType::Associative(object) => object.handle = handle,
+            ObjectType::DynamicBlock(object) => object.handle = handle,
+            _ => unreachable!(),
+        }
+        document.objects.insert(handle, object);
+        let name = format!("KIND{index}");
+        let Some(ObjectType::Dictionary(entries)) = document.objects.get_mut(&root) else {
+            panic!("the first dictionary");
+        };
+        entries.insert(name.clone(), handle);
+        names.push(name);
+    }
+    let document = Dwg.read(&Dwg.write(&document).unwrap().0).unwrap().0;
+    let of = |document: &Document, name: &str| {
+        let root = document.header.named_objects_dict_handle;
+        let mut object = document.objects[&entries(document, root).get(name).unwrap()].clone();
+        let owner = match &mut object {
+            ObjectType::ClassObject(object) => &mut object.owner,
+            ObjectType::DynamicBlock(object) => &mut object.owner,
+            ObjectType::Associative(object) => {
+                // The file it was read from, and nothing of the object.
+                object.source_version = None;
+                &mut object.owner
+            }
+            other => panic!("not {other:?}"),
+        };
+        (std::mem::take(owner), object)
+    };
+
+    let opened = open(&save(&document));
+
+    for name in &names {
+        let ((owner, found), (none, made)) = (of(&opened, name), of(&document, name));
+        assert_eq!(found, made);
+        // One without an owner belongs to the dictionary that names it.
+        assert_eq!(none, Handle::NULL);
+        assert_eq!(owner, opened.header.named_objects_dict_handle);
     }
 }
 

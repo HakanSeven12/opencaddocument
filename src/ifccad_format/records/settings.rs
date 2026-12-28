@@ -18,6 +18,8 @@ const MATERIAL: &str = "$DWGMATERIAL";
 const PLOT_STYLE: &str = "$DWGPLOTSTYLE";
 const UCS_BASE: &str = "$DWGUCSBASE";
 const SHEET_UCS_BASE: &str = "$DWGPUCSBASE";
+/// What the table of dimension styles refers to besides its styles.
+const DIMENSION_STYLE_POINTERS: &str = "$DWGDIMSTYLEPOINTERS";
 /// The faces a UCS can look at, in the order of its origins.
 const FACES: [&str; 6] = ["TOP", "BOTTOM", "LEFT", "RIGHT", "FRONT", "BACK"];
 
@@ -58,6 +60,11 @@ fn text(value: &str) -> Groups {
 
 fn reference(value: Handle) -> Groups {
     vec![(340, handle_text(value))]
+}
+
+fn spaced(handles: &[Handle]) -> String {
+    let handles: Vec<_> = handles.iter().map(|handle| handle_text(*handle)).collect();
+    handles.join(" ")
 }
 
 fn drawing(header: &HeaderVariables) -> Vec<(String, Groups)> {
@@ -138,6 +145,10 @@ fn drawing(header: &HeaderVariables) -> Vec<(String, Groups)> {
         (PLOT_STYLE, reference(header.current_plotstyle_handle)),
         (UCS_BASE, reference(header.ucs_ortho_ref)),
         (SHEET_UCS_BASE, reference(header.paper_ucs_ortho_ref)),
+        (
+            DIMENSION_STYLE_POINTERS,
+            text(&spaced(&header.dimstyle_control_pointers)),
+        ),
     ];
     let origins = |sheet: &'static str, origins: &[Vector3; 6]| {
         (FACES.iter().zip(*origins))
@@ -254,6 +265,9 @@ pub(super) fn read(lines: &[(i32, &str)], header: &mut HeaderVariables) {
             PLOT_STYLE => header.current_plotstyle_handle = refer(value),
             UCS_BASE => header.ucs_ortho_ref = refer(value),
             SHEET_UCS_BASE => header.paper_ucs_ortho_ref = refer(value),
+            DIMENSION_STYLE_POINTERS => {
+                header.dimstyle_control_pointers = value.split(' ').map(refer).collect();
+            }
             ASPECT => take(
                 Some(&mut state.get_or_insert_default().view_aspect_ratio),
                 value,

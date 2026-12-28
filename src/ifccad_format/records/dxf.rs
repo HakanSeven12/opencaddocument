@@ -934,6 +934,7 @@ pub(super) fn amend(
         dim_styles keeps xref_handle, dimmzf, dimaltmzf, dimfit;
         ucss keeps xref_handle;
         views keeps xref_handle;
+        app_ids keeps xref_block_record_handle;
     }
     // Windows share one name, so each is found by its handle.
     for window in document.vports.iter_mut() {

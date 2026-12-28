@@ -562,6 +562,7 @@ impl Ifccad {
         if lacks_handles(document) {
             numbered.to_mut().assign_table_entry_handles();
         }
+        records::number_parts(&mut numbered);
         let document = &*numbered;
         #[cfg(feature = "mline-pilot")]
         let identities = context.as_deref().map(|context| context.identities());
@@ -1712,6 +1713,11 @@ impl Writer<'_> {
                 }
                 self.losses.retained.push(Loss {handle:Some(polyline.common.handle),message:
                     if cfg!(feature = "mline-pilot") {"classic POLYLINE source form and vertex IDs use a guarded supplement; original default/override presence remains unavailable".into()} else {"classic POLYLINE mapped to PlanarPolyline; original default/override presence is unavailable or unassessed in the codec model; direct CAD return uses LWPOLYLINE".into()}});
+                // The supplement holds these or says that it does not.
+                if !cfg!(feature = "mline-pilot") && records::has_own_points(entity) {
+                    self.losses
+                        .note("the data and line weights of the points of a polyline");
+                }
                 if !cfg!(feature = "mline-pilot") && polyline.vertices.iter().any(|v| v.id != 0) {
                     self.losses.retained.push(Loss {
                         handle: Some(polyline.common.handle),

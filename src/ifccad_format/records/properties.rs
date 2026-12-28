@@ -88,7 +88,11 @@ pub(super) fn row_lines(document: &Document) -> impl Iterator<Item = (Handle, Li
         (document.dim_styles.iter()).map(move |row| (row.handle, none, row.xref_handle));
     let systems = (document.ucss.iter()).map(move |row| (row.handle, none, row.xref_handle));
     let views = (document.views.iter()).map(move |row| (row.handle, none, row.xref_handle));
-    let rows = (layers.chain(patterns).chain(texts)).chain(dimensions.chain(systems).chain(views));
+    let applications =
+        (document.app_ids.iter()).map(move |row| (row.handle, none, row.xref_block_record_handle));
+    let rows = (layers.chain(patterns).chain(texts))
+        .chain(dimensions.chain(systems).chain(views))
+        .chain(applications);
     let mut settings: HashMap<Handle, Lines> = (document.dim_styles.iter())
         .map(|row| {
             let factors = [(SUB_UNIT, row.dimmzf), (ALTERNATE_SUB_UNIT, row.dimaltmzf)];
@@ -185,8 +189,11 @@ fn reference_mut(document: &mut Document, handle: Handle) -> Option<&mut Handle>
     let dimensions = (document.dim_styles.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
     let systems = (document.ucss.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
     let views = (document.views.iter_mut()).map(|row| (row.handle, &mut row.xref_handle));
+    let applications =
+        (document.app_ids.iter_mut()).map(|row| (row.handle, &mut row.xref_block_record_handle));
     (layers.chain(patterns).chain(texts))
         .chain(dimensions.chain(systems).chain(views))
+        .chain(applications)
         .find_map(|(row, reference)| (row == handle).then_some(reference))
 }
 
