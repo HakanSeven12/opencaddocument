@@ -158,6 +158,14 @@ pub(super) fn font_from_cad_style(
         big_font_name: optional(&style.big_font_file),
         ..Default::default()
     };
+    if font.family.is_none() && font.cad_font_name.is_none() {
+        // IFCCAD asks for a font. This is the one CAD draws such a style with.
+        font.cad_font_name = Some("txt".to_owned());
+        losses.retained_note(Loss {
+            handle: Some(style.handle),
+            message: format!("{location}: the style names no font, so IFCCAD says txt"),
+        });
+    }
     let flags = style.true_type_font_flags as u32;
     if font.family.is_some() {
         font.bold = Some(flags & BOLD != 0);

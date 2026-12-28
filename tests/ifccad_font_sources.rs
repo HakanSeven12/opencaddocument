@@ -4,12 +4,22 @@ use ifccad::*;
 use opencaddocument::Ifccad;
 
 #[test]
-fn absent_cad_font_selector_is_not_replaced_with_txt() {
+fn absent_cad_font_selector_is_named_and_stays_absent_in_cad() {
     let mut cad = opencaddocument::Document::new();
     let style = cad.text_styles.get_mut("Standard").unwrap();
     style.font_file.clear();
     style.true_type_font.clear();
-    assert!(Ifccad.export_ifccad(&cad).is_err());
+    let saved = Ifccad.export_ifccad(&cad).unwrap();
+    assert!(saved.losses.is_empty(), "{:?}", saved.losses);
+    let font = &saved.drawing.text_styles[0].properties.font;
+    assert_eq!(font.cad_font_name.as_deref(), Some("txt"));
+    let told = |remark: &opencaddocument::Loss| remark.message.contains("names no font");
+    assert!(saved.remarks.iter().any(told), "{:?}", saved.remarks);
+
+    let opened = Ifccad.import_ifccad(&saved.drawing).unwrap();
+    assert!(opened.losses.is_empty(), "{:?}", opened.losses);
+    let style = opened.document.text_styles.get("Standard").unwrap();
+    assert_eq!((&*style.font_file, &*style.true_type_font), ("", ""));
 }
 
 #[test]
