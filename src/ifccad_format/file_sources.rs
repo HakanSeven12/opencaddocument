@@ -18,6 +18,7 @@ pub(super) enum Role {
     BigFont,
     PlotStyle,
     TableFile,
+    Image,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -27,6 +28,15 @@ pub(super) struct Key {
     pub slot: String,
 }
 impl Key {
+    /// Every image that shows the file at `path` shares its source.
+    pub fn image(path: &str) -> Self {
+        Self {
+            owner: Handle::NULL,
+            role: Role::Image,
+            slot: path.to_owned(),
+        }
+    }
+
     pub fn new(owner: Handle, role: Role) -> Self {
         Self {
             owner,
@@ -80,6 +90,12 @@ impl State {
         document: &Document,
         handles: &HashMap<u64, Handle>,
     ) -> Result<(), Error> {
+        for source in &drawing.external_sources {
+            if matches!(source.source, Content::Image {}) {
+                self.bindings
+                    .insert(Key::image(&cad_path(source)?), source.id);
+            }
+        }
         for (id, handle) in &names.symbols {
             self.bindings.insert(Key::new(*handle, Role::Symbol), *id);
         }
@@ -426,7 +442,8 @@ pub fn cad_path(source: &Source) -> Result<String, Error> {
         let literal = !first.contains(':')
             || (first.len() == 2
                 && first.as_bytes()[0].is_ascii_alphabetic()
-                && first.as_bytes()[1] == b':');
+                && first.as_bytes()[1] == b':')
+            || external_sources::is_from_drive_folder(first);
         if literal
             && external_sources::external_source_location_from_cad_path(spelling)
                 .is_ok_and(|location| location == source.location)
@@ -557,7 +574,7 @@ fn bind_font_at(
             .ambiguous_fonts
             .contains(&(owner, slot.into()))
     {
-        writer.losses.located_loss(owner, format!(
+        writer.block_losses.located_loss(owner, format!(
             "{slot}: ambiguous merged font scope after editing; original file-source associations cannot be recovered, and their descriptors remain retained"
         ));
     }
@@ -764,16 +781,13 @@ pub(super) fn diagnose_cad_metadata_loss(
             },
         )?;
     }
-    for entity in drawing
-        .model
-        .entities
-        .iter()
-        .chain(drawing.paper_layouts.iter().flat_map(|p| &p.entities))
-        .chain(drawing.blocks.iter().flat_map(|b| &b.entities))
-    {
-        let Some(entity) = entity.as_native() else {
-            continue;
-        };
+    let entities = || {
+        (drawing.model.entities.iter())
+            .chain(drawing.paper_layouts.iter().flat_map(|p| &p.entities))
+            .chain(drawing.blocks.iter().flat_map(|b| &b.entities))
+            .filter_map(|entity| entity.as_native())
+    };
+    for entity in entities() {
         if !file_fonts::may_have_fonts(&entity.kind) {
             continue;
         }
@@ -789,6 +803,10 @@ pub(super) fn diagnose_cad_metadata_loss(
             Ok(())
         })?;
     }
+    used.extend(entities().filter_map(|entity| match &entity.kind {
+        ifccad::IfccadEntityKind::Image(image) => Some(image.source_id),
+        _ => None,
+    }));
     for pattern in &drawing.line_patterns {
         for element in &pattern.pattern {
             if let Some(ifccad::IfccadLinePatternMarker::Symbol {
@@ -799,6 +817,7 @@ pub(super) fn diagnose_cad_metadata_loss(
             }
         }
     }
+    used.extend(records::shape_files(drawing));
     used.extend(drawing.plot_styles.layout_sources.values().copied());
     for link in &drawing.table_data_links {
         if let ifccad::IfccadTableDataLinkSource::File { source_id, .. } = link.settings.source {

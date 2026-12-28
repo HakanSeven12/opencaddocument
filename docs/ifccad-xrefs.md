@@ -42,7 +42,8 @@ FileDepList identity is emitted once per source, with a count across all owners.
 
 The pure location helpers distinguish a direct URI-reference from a search
 filename. Relative CAD paths map to escaped relative URI-references; drive
-absolute and UNC paths map to `file:` URIs. A literal filename percent sign is
+absolute and UNC paths map to `file:` URIs. A path from the current folder of a
+drive (`C:plan.dwg`) keeps its text, with the colon escaped. A literal filename percent sign is
 escaped once, and URI escapes are decoded once. A direct one-component relative
 URI exports with `./`, keeping its direct lookup meaning on reimport. Native
 URI spellings are retained in context. URI schemes without a qualified CAD

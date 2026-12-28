@@ -2,8 +2,7 @@
 use super::*;
 use crate::entities::Polyline2D;
 use crate::selection::{
-    CaptureRequest, DocumentSelection, SelectionErrorKind, SelectionPayload, SelectionRecordKey,
-    SelectionRecordKind,
+    CaptureRequest, DocumentSelection, SelectionPayload, SelectionRecordKey, SelectionRecordKind,
 };
 use ifccad::*;
 use std::collections::BTreeMap;
@@ -192,9 +191,10 @@ pub(super) fn capture(
     });
     let selection = match DocumentSelection::capture(writer.document, &request) {
         Ok(captured) => captured.selection,
-        // Content capture cannot carry (XDATA, a reactor, a resource) leaves
-        // the native polyline without its source form, named as a loss.
-        Err(e) if e.kind == SelectionErrorKind::UnsupportedContent => {
+        // What capture cannot carry (XDATA, a reactor, a layer without a
+        // handle) leaves the native polyline without its source form, named
+        // as a loss.
+        Err(e) => {
             writer.losses.located_loss(
                 entity.common().handle,
                 format!(
@@ -204,7 +204,6 @@ pub(super) fn capture(
             );
             return Ok(());
         }
-        Err(e) => return Err(error(e)),
     };
     let bytes = crate::selection_storage::encode(&selection).map_err(error)?;
     let baseline = PolylineBaseline::from_projected(&project(kind)?)?.encode()?;
@@ -353,10 +352,10 @@ impl State {
 /// allocator; no caller or arbitrary existing CAD data can enter this interval.
 pub(super) struct ImportChildren(BTreeMap<IfccadPreservationRecordId, Vec<Handle>>);
 
-pub(super) fn new_import_document(
+pub(super) fn reserve_children(
     drawing: &IfccadDocument,
-) -> Result<(Document, ImportChildren), Error> {
-    let mut document = Document::new();
+    document: &mut Document,
+) -> Result<ImportChildren, Error> {
     let state = State::from_import(drawing, &HashMap::new());
     let mut counts = Vec::new();
     let mut total = 0usize;
@@ -384,7 +383,7 @@ pub(super) fn new_import_document(
         }
         children.insert(record, handles);
     }
-    Ok((document, ImportChildren(children)))
+    Ok(ImportChildren(children))
 }
 
 pub(super) fn restore(

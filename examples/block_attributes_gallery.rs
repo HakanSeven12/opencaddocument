@@ -1,11 +1,17 @@
 //! One grouped block-attribute review gallery, constructed through the selected pair.
 use ifccad::*;
-use opencaddocument::entities::{AttributeDefinition, AttributeEntity, Insert, Line, MText, Text};
+use opencaddocument::entities::{
+    AttributeDefinition, AttributeEntity, Insert, Line, MText, Text, Viewport,
+};
 use opencaddocument::fields::NewField;
 use opencaddocument::tables::BlockRecord;
 use opencaddocument::{Document, EntityType, Ifccad, Vector3};
 pub fn gallery() -> Result<IfccadDocument, Box<dyn std::error::Error + Send + Sync>> {
     let mut d = Document::new();
+    let mut sheet = Viewport::new();
+    sheet.id = 1;
+    sheet.common.owner_handle = d.header.paper_space_block_handle;
+    d.add_entity(EntityType::Viewport(Box::new(sheet)))?;
     let mut b = BlockRecord::new("ATTR_REVIEW_DOOR");
     b.handle = d.allocate_handle();
     b.block_entity_handle = d.allocate_handle();

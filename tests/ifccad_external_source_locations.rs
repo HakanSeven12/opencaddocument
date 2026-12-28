@@ -14,6 +14,7 @@ fn paths_keep_direct_and_search_meaning_and_decode_only_once() {
             r"\\server\share\grondplan.dwg",
             "file://server/share/grondplan.dwg",
         ),
+        (r"C:Refs\grondplan.dwg", "C%3ARefs/grondplan.dwg"),
         ("./grondplan.dwg", "./grondplan.dwg"),
         ("../Refs/a%20#é.dwg", "../Refs/a%2520%23%C3%A9.dwg"),
     ] {
@@ -57,7 +58,7 @@ fn valid_native_uris_without_cad_equivalent_have_explicit_errors() {
             "{uri}"
         );
     }
-    for path in ["", "C:relative.dwg", "bad\0.dwg"] {
+    for path in ["", "C:", "bad\0.dwg"] {
         assert!(from_cad(path).is_err());
     }
 }

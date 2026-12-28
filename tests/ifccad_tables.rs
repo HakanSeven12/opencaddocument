@@ -9,7 +9,7 @@ use std::io::Cursor;
 
 #[test]
 fn table_cell_and_regular_insert_share_a_partially_converted_block() {
-    use acadrust::entities::{Circle, Insert, Mesh};
+    use acadrust::entities::{Circle, Insert, Ray};
     let mut document = Document::new();
     let mut add_block = |name| {
         let mut record = BlockRecord::new(name);
@@ -29,29 +29,30 @@ fn table_cell_and_regular_insert_share_a_partially_converted_block() {
     circle.radius = 1.0;
     circle.common.owner_handle = inner;
     document.add_entity(EntityType::Circle(circle)).unwrap();
-    let mut mesh = Mesh::new();
-    mesh.common.owner_handle = inner;
-    document.add_entity(EntityType::Mesh(mesh)).unwrap();
+    let mut ray = Ray::new(Vector3::ZERO, Vector3::UNIT_X);
+    ray.common.owner_handle = inner;
+    let ray = document.add_entity(EntityType::Ray(ray)).unwrap();
     document
         .add_entity(EntityType::Insert(Insert::new("outer", Vector3::ZERO)))
         .unwrap();
     let mut table = Table::new(Vector3::ZERO, 1, 1);
     table.rows[0].cells[0] = TableCell::block(outer);
-    let table_handle = document
+    document
         .add_entity(EntityType::Table(Box::new(table)))
         .unwrap();
     let exported = Ifccad.export_ifccad(&document).unwrap();
-    assert!(
-        exported.losses.iter().any(|loss| {
-            loss.handle == Some(table_handle)
-                && loss.message.contains("row 1, column 1")
-                && loss.message.contains("outer → inner")
-                && loss.message.contains("MESH")
-        }),
-        "{:?}",
-        exported.losses
-    );
+    assert!(exported.losses.is_empty(), "{:?}", exported.losses);
     let drawing = exported.drawing;
+    let returned = Ifccad.import_ifccad(&drawing).unwrap().document;
+    assert_eq!(
+        returned
+            .get_entity(ray)
+            .map(|ray| ray.common().owner_handle),
+        returned
+            .block_records
+            .get("inner")
+            .map(|block| block.handle)
+    );
     let outer = drawing
         .blocks
         .iter()
@@ -62,7 +63,11 @@ fn table_cell_and_regular_insert_share_a_partially_converted_block() {
         .iter()
         .find(|block| block.name == "inner")
         .unwrap();
-    assert_eq!(inner.entities.len(), 1);
+    let native = inner
+        .entities
+        .iter()
+        .filter_map(ifccad::IfccadEntity::as_native);
+    assert_eq!(native.count(), 1);
     let tables = drawing
         .model
         .entities

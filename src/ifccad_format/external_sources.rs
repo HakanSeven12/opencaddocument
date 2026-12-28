@@ -40,6 +40,13 @@ fn decode(uri: &str) -> Result<String, Error> {
     Ok(path)
 }
 
+/// Whether a path that begins with `first` starts at the current folder of a
+/// drive, such as `C:plan.dwg`.
+pub(super) fn is_from_drive_folder(first: &str) -> bool {
+    matches!(first.as_bytes(), [drive, b':', _, ..] if drive.is_ascii_alphabetic())
+        && !first[2..].contains(':')
+}
+
 /// Convert a literal CAD path, escaping filename bytes exactly once.
 pub fn external_source_location_from_cad_path(path: &str) -> Result<Location, Error> {
     if path.is_empty() || path.contains('\0') {
@@ -48,11 +55,14 @@ pub fn external_source_location_from_cad_path(path: &str) -> Result<Location, Er
     let path = path.replace('\\', "/");
     let bytes = path.as_bytes();
     let location = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        if bytes.get(2) != Some(&b'/') {
-            return Err(error("drive-relative paths have no portable basis"));
-        }
         Location::UriReference {
-            uri: format!("file:///{}:{}", &path[..1], encode(&path[2..])),
+            uri: match bytes.get(2) {
+                Some(b'/') => format!("file:///{}:{}", &path[..1], encode(&path[2..])),
+                // From the current folder of that drive, which only the
+                // program that opens it knows.
+                Some(_) => encode(&path),
+                None => return Err(error("a drive is no file")),
+            },
         }
     } else if path
         .split('/')
@@ -133,8 +143,12 @@ pub fn external_source_location_to_cad_path(location: &Location) -> Result<Strin
         }
     } else {
         let path = decode(uri)?;
+        let first = path.split('/').next().unwrap_or_default();
+        if is_from_drive_folder(first) && !path.contains('\\') {
+            return Ok(path);
+        }
         // Decoded colons/backslashes must not create a drive or UNC path.
-        if path.contains('\\') || path.split('/').next().is_some_and(|s| s.contains(':')) {
+        if path.contains('\\') || first.contains(':') {
             return Err(error(
                 "relative URI cannot map to a drive or backslash path",
             ));

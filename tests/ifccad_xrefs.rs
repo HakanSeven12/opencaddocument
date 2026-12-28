@@ -103,7 +103,8 @@ fn loaded_xref_is_never_flattened_into_native_model() {
         .export_ifccad_preserving(&imported.document, &mut context)
         .unwrap();
     assert!(back.drawing.blocks.is_empty());
-    assert!(!back.drawing.layers.iter().any(|l| l.name.contains('|')));
+    let of_source = |l: &&IfccadLayer| l.name == "grondplan|SOURCE";
+    assert_eq!(back.drawing.layers.iter().filter(of_source).count(), 1);
     assert_eq!(back.drawing.model.entities.len(), 1);
     assert_eq!(back.drawing.external_sources, d.external_sources);
     let mut local = entities::Line::from_coords(0., 0., 0., 1., 0., 0.);
@@ -115,10 +116,10 @@ fn loaded_xref_is_never_flattened_into_native_model() {
     let with_local = Ifccad
         .export_ifccad_preserving(&imported.document, &mut context)
         .unwrap();
-    assert!(with_local
-        .losses
-        .iter()
-        .any(|loss| loss.message.contains("external dependent layer")));
+    assert!(with_local.losses.is_empty(), "{:?}", with_local.losses);
+    let layer = with_local.drawing.layers.iter().find(of_source).unwrap();
+    let local = with_local.drawing.model.entities.last().unwrap();
+    assert_eq!(local.as_native().unwrap().layer_id, layer.id);
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn source_without_insert_is_retained_and_deletion_does_not_reuse_id() {
 }
 
 #[test]
-fn unsupported_cad_attachment_variants_are_explicit_losses() {
+fn attachments_ifccad_has_no_form_for_come_back_as_they_were() {
     for (rows, columns) in [(2, 1), (1, 2)] {
         let imported = Ifccad.import_ifccad(&drawing()).unwrap();
         let mut cad = imported.document;
@@ -148,11 +149,13 @@ fn unsupported_cad_attachment_variants_are_explicit_losses() {
         insert.column_count = columns;
 
         let out = Ifccad.export_ifccad(&cad).unwrap();
-        assert!(
-            out.losses.iter().any(|l| l.message.contains("XREF")),
-            "array {rows}x{columns}: {:?}",
-            out.losses
-        );
+        let back = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+        let Some(EntityType::Insert(insert)) = back.get_entity(handle) else {
+            panic!("array {rows}x{columns}: {:?}", out.losses)
+        };
+        assert_eq!((insert.row_count, insert.column_count), (rows, columns));
+        let definition = back.block_records.get(&insert.block_name).unwrap();
+        assert!(!definition.xref_path.is_empty());
         assert!(!out
             .drawing
             .model
@@ -224,19 +227,18 @@ fn explicit_path_edit_and_undo_keep_source_id_and_original_uri_spelling() {
 }
 
 #[test]
-fn physical_dependency_metadata_has_explicit_native_loss_diagnostics() {
+fn the_list_of_needed_files_comes_back_as_the_cad_drawing_had_it() {
     let mut cad = Ifccad.import_ifccad(&drawing()).unwrap().document;
     cad.file_dependencies[0].version_guid = Some("{11111111-2222-3333-4444-555555555555}".into());
+    let mut font = cad.file_dependencies[0].clone();
+    font.feature = "Acad:Text".into();
+    font.file_name = "simplex.shx".into();
+    font.fingerprint_guid = None;
+    cad.file_dependencies.push(font);
+
     let out = Ifccad.export_ifccad(&cad).unwrap();
-    assert!(out
-        .losses
-        .iter()
-        .any(|l| l.message.contains("FileDepList metadata")));
-    cad.file_dependencies[0].version_guid = None;
-    cad.file_dependencies[0].file_name = "unbound.dwg".into();
-    let out = Ifccad.export_ifccad(&cad).unwrap();
-    assert!(out
-        .losses
-        .iter()
-        .any(|l| l.message.contains("unbound FileDepList")));
+    let opened = Ifccad.import_ifccad(&out.drawing).unwrap();
+
+    assert!(out.losses.is_empty(), "{:?}", out.losses);
+    assert_eq!(opened.document.file_dependencies, cad.file_dependencies);
 }

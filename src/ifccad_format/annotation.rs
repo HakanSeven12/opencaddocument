@@ -9,7 +9,9 @@ pub(super) fn read_scales(drawing: &IfccadDocument, document: &mut Document, nam
     }
     let dictionary = document.ensure_subdictionary("ACAD_SCALELIST");
     for scale in &drawing.annotation_scales {
-        let handle = document.allocate_handle();
+        let handle = names
+            .identities
+            .place(document, Domain::AnnotationScale, scale.id.0, None);
         let mut converted = Scale::new(&scale.name, scale.paper_units, scale.drawing_units);
         converted.handle = handle;
         converted.owner_handle = dictionary;
@@ -20,7 +22,10 @@ pub(super) fn read_scales(drawing: &IfccadDocument, document: &mut Document, nam
         let Some(ObjectType::Dictionary(d)) = document.objects.get_mut(&dictionary) else {
             unreachable!("ensured scale dictionary")
         };
-        d.insert(format!("*A{}", scale.id.0), handle);
+        let entry = records::scale_entry(drawing, scale.id.0)
+            .or_else(|| d.get(&scale.name).is_none().then_some(scale.name.as_str()));
+        let entry = entry.map_or_else(|| format!("*A{}", scale.id.0), str::to_owned);
+        d.insert(entry, handle);
         names.annotation_scales.insert(scale.id, handle);
     }
 }
@@ -40,7 +45,10 @@ pub(super) fn write_scales(writer: &mut Writer) -> Result<(), Error> {
         .collect::<Vec<_>>();
     scales.sort_by_key(|(handle, _)| handle.value());
     for (handle, scale) in scales {
-        let id = writer.drawing.id_counters.allocate_annotation_scale_id()?;
+        let id = match writer.identities.id(Domain::AnnotationScale, handle) {
+            Some(id) => ifccad::IfccadAnnotationScaleId(id),
+            None => writer.drawing.id_counters.allocate_annotation_scale_id()?,
+        };
         writer.annotation_scales.insert(handle, id);
         writer
             .drawing
@@ -91,6 +99,19 @@ pub(super) fn child_dictionary(document: &mut Document, owner: Handle, key: &str
     parent.insert(key, handle);
     handle
 }
+
+/// Name `handle` in a dictionary, spelled as in `name`. A new document has a
+/// "Standard" where the drawing may say "STANDARD".
+pub(super) fn enter(document: &mut Document, dictionary: Handle, name: &str, handle: Handle) {
+    if let Some(ObjectType::Dictionary(dictionary)) = document.objects.get_mut(&dictionary) {
+        dictionary.insert(name, handle);
+        let mut entries = dictionary.entries.iter_mut();
+        if let Some((key, _)) = entries.find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+            name.clone_into(key);
+        }
+    }
+}
+
 pub(super) fn import<P>(
     a: &IfccadAnnotation<P>,
     owner: Handle,
@@ -518,12 +539,10 @@ pub(super) fn export_entity(
             })?;
         }
         IfccadEntityKind::MText(t) => {
-            let mut omitted_extents = false;
             t.annotation = export(writer, entity, |p| {
                 let ObjectContextKind::MText(p) = p else {
                     return Err(invalid("annotation context does not match MText owner"));
                 };
-                omitted_extents |= p.extents_width != 0. || p.extents_height != 0.;
                 let columns = match (p.column_type, p.columns.as_ref()) {
                     (0, None) => None,
                     (kind @ 1..=2, Some(c)) => Some(IfccadMTextAnnotationColumns {
@@ -551,9 +570,6 @@ pub(super) fn export_entity(
                     columns,
                 })
             })?;
-            if omitted_extents {
-                writer.losses.note("MText annotation layout extents cache omitted; saved rectangle and column semantics retained");
-            }
         }
         _ => (),
     }

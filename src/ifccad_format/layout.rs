@@ -7,7 +7,7 @@
 
 use acadrust::entities::{Block, BlockEnd, GridFlags, Viewport, ViewportRenderMode};
 use acadrust::objects::{Layout, ObjectType};
-use acadrust::tables::VPort;
+use acadrust::tables::{BlockRecord, VPort};
 use ifccad::geometry_kernel::{CoordinateFrame3, CoordinateLengthUnit, Point2, Point3};
 use ifccad::plot_kernel::{
     validate_layout_output, LayoutMedia, LayoutOutputKind, MediaUnit, PlotArea, PlotMapping,
@@ -47,6 +47,8 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         })
         .collect();
     layouts.sort_by_key(|layout| (layout.tab_order, layout.name.clone()));
+    let bare = bare_sheets(document, &layouts);
+    layouts.extend(&bare);
     let mut tab_index = 0;
     for layout in layouts {
         if layout.block_record == model_record {
@@ -68,7 +70,9 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             .and_then(|context| context.layout_id(layout.handle));
         #[cfg(not(feature = "mline-pilot"))]
         let saved_id = None;
-        let id = match saved_id {
+        let is_bare = layout.handle == record.handle;
+        let own_id = || (!is_bare).then(|| writer.identities.id(Domain::Layout, layout.handle))?;
+        let id = match saved_id.or_else(own_id) {
             Some(id) => id,
             None => writer.drawing.id_counters.allocate_layout_id()?,
         };
@@ -87,6 +91,8 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             &members,
             selection_preservation::Owner::Paper(layout.handle),
         )?;
+        let path = format!("/cad/d{}/layout/{id}", writer.drawing.drawing_id);
+        let mut position = 0;
         for entity in members {
             if let EntityType::Viewport(viewport) = entity {
                 if Some(viewport.common.handle) == overall {
@@ -94,20 +100,15 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
                     continue;
                 }
             }
+            position += 1;
             #[cfg(feature = "mline-pilot")]
             if let Some(root) = opaque.remove(&entity.common().handle) {
                 entities.push(root);
                 continue;
             }
-            if let Some(entity) = writer.entity(entity)? {
+            if let Some(entity) = writer.member(entity, &path, position - 1)? {
                 entities.push(entity);
             }
-        }
-        if overall.is_none() {
-            // Reading gives a sheet without one a default sheet viewport.
-            let mut sheet = Viewport::new();
-            sheet.id = 1;
-            canvas = canvas_out(&sheet, writer);
         }
         tab_index += 1;
         writer.drawing.paper_layouts.push(IfccadPaperLayout {
@@ -123,25 +124,26 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         });
     }
 
-    for vport in document
-        .vports
-        .iter()
-        .filter(|vport| vport.name.eq_ignore_ascii_case("*Active"))
-    {
-        let Some(window) = model_window_out(vport, writer) else {
-            writer.losses.note("a model window");
+    for vport in document.vports.iter() {
+        // Saved layouts, and windows IFCCAD has no form for, stay CAD records.
+        let is_active = vport.name.eq_ignore_ascii_case("*Active");
+        let window = is_active.then(|| model_window_out(vport, writer)).flatten();
+        let Some(window) = window else {
+            if vport.handle.is_null() {
+                writer.losses.note(format!("window layout {}", vport.name));
+            }
             continue;
         };
         writer.model_window_handles.insert(vport.handle, window.id);
         writer.drawing.model_windows.push(window);
     }
-    if let [window] = writer.drawing.model_windows.as_slice() {
-        let id = window.id;
-        writer
-            .drawing
-            .model_view_state
-            .get_or_insert_with(IfccadModelViewState::default)
-            .active_model_window_id = Some(id);
+    if let [window] = writer.drawing.model_windows.as_mut_slice() {
+        let state =
+            (writer.drawing.model_view_state).get_or_insert_with(IfccadModelViewState::default);
+        state.active_model_window_id = Some(window.id);
+        // CAD can work in another UCS than the one the window would bring.
+        window.use_stored_ucs &=
+            (state.current_model_ucs).is_none_or(|ucs| ucs == window.stored_ucs);
     }
 
     let header = &document.header;
@@ -156,18 +158,43 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             _ => None,
         }),
     };
+    let active_layout_id = active_layout_id.or_else(|| {
+        let sheet = header.paper_space_block_handle;
+        writer.layout_ids.get(&sheet).copied()
+    });
     writer.drawing.workspace_state = Some(IfccadDrawingWorkspaceState {
         current_layer_id: writer
             .layers
-            .get(&header.current_layer_name.to_ascii_lowercase())
+            .get(&name_key(&header.current_layer_name))
             .copied(),
         active_layout_id,
     });
     Ok(())
 }
 
+/// A layout for every sheet that has entities and no LAYOUT object, which a
+/// DXF of another program can leave out. The handle of its block stands in for
+/// the one it lacks.
+fn bare_sheets(document: &Document, layouts: &[&Layout]) -> Vec<Layout> {
+    let named = |name: &str| (layouts.iter()).any(|layout| layout.name.eq_ignore_ascii_case(name));
+    let names = (1..).map(|number| format!("Layout{number}"));
+    let sheets = document.block_records.iter().filter(|record| {
+        record.is_paper_space()
+            && !(layouts.iter()).any(|layout| layout.block_record == record.handle)
+            && document.entities_in_block(&record.name).next().is_some()
+    });
+    let named_sheets = sheets.zip(names.filter(|name| !named(name)));
+    let layout = |(record, name): (&BlockRecord, String)| {
+        let mut layout = Layout::new(name);
+        layout.handle = record.handle;
+        layout.block_record = record.handle;
+        layout
+    };
+    named_sheets.map(layout).collect()
+}
+
 /// The paper-space viewport that is the sheet itself (number 1).
-fn overall_viewport(document: &Document, layout: &Layout) -> Option<Handle> {
+pub(super) fn overall_viewport(document: &Document, layout: &Layout) -> Option<Handle> {
     let is_overall = |handle: &Handle| matches!(document.get_entity(*handle), Some(EntityType::Viewport(v)) if v.id == 1);
     if is_overall(&layout.viewport) {
         return Some(layout.viewport);
@@ -197,7 +224,7 @@ pub(super) fn viewport_out(writer: &mut Writer, viewport: &Viewport) -> Option<I
                 .layers
                 .iter()
                 .find(|layer| layer.handle == *handle)?;
-            writer.layers.get(&layer.name.to_ascii_lowercase()).copied()
+            writer.layers.get(&name_key(&layer.name)).copied()
         })
         .map(|layer_id| IfccadViewportLayerOverride {
             layer_id,
@@ -428,7 +455,7 @@ fn stored_ucs_out(
         .ucss
         .iter()
         .find(|ucs| !handle.is_null() && ucs.handle == handle)
-        .and_then(|ucs| writer.ucs_ids.get(&ucs.name.to_ascii_lowercase()));
+        .and_then(|ucs| writer.ucs_ids.get(&name_key(&ucs.name)));
     if let Some(id) = named {
         return Some(IfccadUcsSelection::Named(*id));
     }
@@ -512,8 +539,14 @@ fn model_window_out(vport: &VPort, writer: &mut Writer) -> Option<IfccadModelWin
         vport.ucs_y_axis,
         writer,
     )?;
+    let id = match writer.identities.id(Domain::ModelWindow, vport.handle) {
+        Some(id) => ifccad::IfccadModelWindowId(id),
+        None => (writer.drawing.id_counters)
+            .allocate_model_window_id()
+            .ok()?,
+    };
     Some(IfccadModelWindow {
-        id: writer.drawing.id_counters.allocate_model_window_id().ok()?,
+        id,
         rectangle,
         view,
         aspect_ratio: vport.aspect_ratio,
@@ -590,9 +623,11 @@ fn viewport_render_mode(mode: WorkspaceRenderMode) -> ViewportRenderMode {
 pub(super) fn read(
     drawing: &IfccadDocument,
     document: &mut Document,
+    identities: &identity::Identities,
     losses: &mut Losses,
 ) -> Result<Vec<Handle>, Error> {
     if let Some(model) = layout_handle(document, document.header.model_space_block_handle) {
+        let model = identities.place(document, Domain::Layout, drawing.model.id, Some(model));
         if let Some(ObjectType::Layout(layout)) = document.objects.get_mut(&model) {
             settings_in(layout, &drawing.model.settings, losses);
             plot_styles::source_in(drawing, drawing.model.id, layout, losses)?;
@@ -611,8 +646,21 @@ pub(super) fn read(
                 rename_layout(document, handle, &paper.name);
                 handle
             }
-            _ => document.add_layout(&paper.name)?,
+            _ => {
+                let handle = document.add_layout(&paper.name)?;
+                // The sheet gets its viewport below, under its own handle.
+                if let Some(viewport) = overall_viewport_in(document, handle) {
+                    document.remove_entity(viewport);
+                }
+                if let Some(ObjectType::Layout(layout)) = document.objects.get_mut(&handle) {
+                    layout.viewport = Handle::NULL;
+                    layout.viewports.clear();
+                }
+                identities.settle_layout(document, &paper.name);
+                identities.layout(&paper.name).unwrap_or(handle)
+            }
         };
+        let handle = identities.place(document, Domain::Layout, paper.id, Some(handle));
         let Some(ObjectType::Layout(layout)) = document.objects.get_mut(&handle) else {
             continue;
         };
@@ -623,23 +671,29 @@ pub(super) fn read(
     }
     // Every sheet, the untouched one of a new drawing too, gets its markers
     // and its sheet viewport, as a written and re-read drawing has them.
-    let sheets: Vec<(Handle, Handle)> = document
+    let mut sheets: Vec<(Handle, Handle, String)> = document
         .objects
         .iter()
         .filter_map(|(handle, object)| match object {
             ObjectType::Layout(layout)
                 if layout.block_record != document.header.model_space_block_handle =>
             {
-                Some((*handle, layout.block_record))
+                Some((*handle, layout.block_record, layout.name.clone()))
             }
             _ => None,
         })
         .collect();
-    for (handle, record) in sheets {
+    sheets.sort_by_key(|(handle, ..)| handle.value());
+    for (handle, record, name) in sheets {
         ensure_markers(document, record)?;
-        if overall_viewport_in(document, handle).is_none() {
+        let own = format!("LAYOUT/{name}/VIEWPORT");
+        let has_view = (drawing.paper_layouts.iter())
+            .any(|paper| paper.name == name && paper.canvas.is_some());
+        if overall_viewport_in(document, handle).is_none() && (has_view || !identities.lacks(&own))
+        {
             let mut viewport = Viewport::new();
             viewport.id = 1;
+            viewport.common.handle = identities.own(document, &own);
             viewport.common.owner_handle = record;
             let viewport = document.add_entity(EntityType::Viewport(Box::new(viewport)))?;
             if let Some(ObjectType::Layout(layout)) = document.objects.get_mut(&handle) {
@@ -717,7 +771,7 @@ pub(super) fn finish(
         }
     }
 
-    if !drawing.model_windows.is_empty() {
+    if !drawing.model_windows.is_empty() || records::has_active_window(drawing) {
         let active = drawing
             .model_view_state
             .as_ref()
@@ -728,7 +782,11 @@ pub(super) fn finish(
         for window in windows {
             let ucs = stored_ucs_in(window.stored_ucs, drawing, document);
             let mut vport = VPort::active();
-            vport.handle = document.allocate_handle();
+            let handle = names.identities.handle(Domain::ModelWindow, window.id.0);
+            vport.handle = match handle.is_null() {
+                true => document.allocate_handle(),
+                false => handle,
+            };
             model_window_in(window, ucs, &mut vport);
             names.model_window_handles.insert(window.id, vport.handle);
             vports.push(vport);
@@ -762,6 +820,31 @@ pub(super) fn finish(
     Ok(())
 }
 
+/// The viewports and model windows in a drawing that is read without its
+/// other entities.
+pub(super) fn read_views(
+    drawing: &IfccadDocument,
+    document: &mut Document,
+    names: &mut Names,
+    owners: &[Handle],
+) -> Result<(), Error> {
+    let mut papers: Vec<&IfccadPaperLayout> = drawing.paper_layouts.iter().collect();
+    papers.sort_by_key(|paper| paper.tab_index);
+    let mut handles = HashMap::new();
+    for (paper, owner) in papers.into_iter().zip(owners) {
+        for entity in &paper.entities {
+            let is_viewport = (entity.as_native())
+                .is_some_and(|entity| matches!(entity.kind, IfccadEntityKind::Viewport(_)));
+            if is_viewport {
+                let losses = &mut Losses::default();
+                let handle = add_in(document, entity, *owner, drawing, names, losses)?;
+                handles.extend(handle.map(|handle| (entity.id(), handle)));
+            }
+        }
+    }
+    finish(drawing, document, names, owners, &handles)
+}
+
 /// Where `paper` stands among the paper layouts in tab order.
 fn position_by_tab(drawing: &IfccadDocument, paper: &IfccadPaperLayout) -> usize {
     drawing
@@ -788,7 +871,7 @@ fn overall_viewport_in(document: &Document, layout: Handle) -> Option<Handle> {
     overall_viewport(document, layout)
 }
 
-fn rename_layout(document: &mut Document, handle: Handle, name: &str) {
+pub(super) fn rename_layout(document: &mut Document, handle: Handle, name: &str) {
     let dictionary = document.header.acad_layout_dict_handle;
     let Some(ObjectType::Layout(layout)) = document.objects.get_mut(&handle) else {
         return;
@@ -1129,7 +1212,10 @@ fn settings_out(layout: &Layout, model: bool, losses: &mut Losses) -> IfccadLayo
         settings.plot_settings = None;
     }
     if settings.plot_settings.is_none() && has_media && !plot_is_default(layout) {
-        losses.note(format!("the plot settings of layout {}", layout.name));
+        losses.located_loss(
+            layout.handle,
+            format!("the plot settings of layout {}: not converted", layout.name),
+        );
     }
     if validate_layout_output(&settings, kind).is_err() {
         settings.media = None;

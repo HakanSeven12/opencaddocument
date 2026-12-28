@@ -478,17 +478,19 @@ fn missing_style_dependency_is_diagnosed_and_retained() {
         .unwrap()
         .common()
         .handle;
-    let (bytes, losses) = Ifccad.write(&source).unwrap();
+    let saved = Ifccad.export_ifccad(&source).unwrap();
     assert!(
-        losses.iter().any(|loss| {
-            loss.handle == Some(handle)
-                && loss.message.contains("StyleElementLineType")
-                && loss.message.contains("dependency is missing")
+        saved.remarks.iter().any(|remark| {
+            remark.handle == Some(handle)
+                && remark.message.contains("StyleElementLineType")
+                && remark.message.contains("dependency is missing")
         }),
-        "{losses:?}"
+        "{:?}",
+        saved.remarks
     );
 
-    let file = load_ifccad_bytes(&bytes, Default::default()).unwrap();
+    let bytes = encode_ifccad_document(&saved.drawing).unwrap();
+    let file = load_ifccad_bytes(bytes.bytes(), Default::default()).unwrap();
     let drawing = file.document();
     let record = &drawing.preservation.as_ref().unwrap().records[1];
     assert_eq!(
@@ -988,4 +990,49 @@ fn blocked_mline_survives_live_edit_and_delete() {
     let second = check(&imported.document, false);
     assert!(second.next_entity_id >= first.next_entity_id);
     assert!(second.next_preservation_record_id >= first.next_preservation_record_id);
+}
+
+/// A program stamps the creation date at the first save. That must not make
+/// it another drawing.
+#[test]
+fn a_drawing_without_an_identity_saves_after_its_creation_date_is_stamped() {
+    let mut source = custom_mline_source();
+    source.header.fingerprint_guid.clear();
+    source.header.create_date_julian = 0.0;
+    source.header.universal_create_date_julian = 0.0;
+    let original = Ifccad.export_ifccad(&source).unwrap().drawing;
+    let (mut opened, mut context) = Ifccad.import_ifccad_preserving(&original).unwrap();
+    opened.document.header.create_date_julian = 2_461_397.0;
+    opened.document.header.universal_create_date_julian = 2_461_397.0;
+    let saved = Ifccad
+        .export_ifccad_preserving(&opened.document, &mut context)
+        .unwrap();
+    assert_eq!(saved.drawing.drawing_id, original.drawing_id);
+    assert_eq!(saved.drawing.header.id, original.header.id);
+}
+
+#[test]
+fn a_multiline_opens_with_its_own_style() {
+    use opencaddocument::ifccad::{encode_ifccad_document, load_ifccad_bytes};
+    use opencaddocument::objects::ObjectType;
+    let drawing = Ifccad
+        .export_ifccad(&custom_mline_source())
+        .unwrap()
+        .drawing;
+    let bytes = encode_ifccad_document(&drawing).unwrap();
+    let file = load_ifccad_bytes(bytes.bytes(), Default::default()).unwrap();
+    let (opened, _) = Ifccad.import_ifccad_preserving(file.document()).unwrap();
+    let styles: Vec<_> = opened
+        .document
+        .model_space_entities()
+        .filter_map(|entity| match entity {
+            EntityType::MLine(mline) => mline.style_handle,
+            _ => None,
+        })
+        .map(|style| match opened.document.objects.get(&style) {
+            Some(ObjectType::MLineStyle(style)) => style.name.as_str(),
+            _ => "no style",
+        })
+        .collect();
+    assert_eq!(styles, ["Wall edges"]);
 }

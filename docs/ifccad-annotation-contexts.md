@@ -57,8 +57,7 @@ multi-scale ArcLength source is available yet.
 Native ByDefinition with memberships materializes its current effective CAD
 object flag and reports the lost future inheritance. Nonempty local Hatch
 context source IDs and dormant MText column heights without CAD fields report
-explicit losses. Nonzero MText layout-extents caches are omitted with a diagnostic;
-rectangles/column semantics remain retained. Unsupported object families stay
+explicit losses. MText layout extents travel beside the drawing as `dwg::stored`. Unsupported object families stay
 outside this contribution. Context pictures use the existing bounded graphics
 qualifier and retain its numerical/rendering limitations.
 

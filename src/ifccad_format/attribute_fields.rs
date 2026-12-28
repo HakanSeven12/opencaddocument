@@ -243,23 +243,14 @@ pub(super) fn capture(
         }
     }
     // A field bound to a null object (an object slot whose entry names no
-    // entity) reads nothing IFCCAD can point at. The field is left out with
-    // a loss naming it; the attribute keeps the text it displays (#48).
-    for h in &ordered {
-        let ObjectType::Field(f) = &w.document.objects[h] else {
-            unreachable!()
-        };
-        if f.referenced_objects.iter().any(|o| o.is_null()) {
-            w.losses.located_loss(
-                host,
-                format!(
-                    "attribute field {} ({}) is bound to a null object; the field is not kept, the attribute keeps its displayed text",
-                    f.evaluator_id,
-                    field_property(&f.code)
-                ),
-            );
-            return Ok(None);
-        }
+    // entity) reads nothing IFCCAD can point at (#48). It travels as CAD has
+    // it; the attribute keeps the text it displays.
+    let reads_nothing = |h: &Handle| match &w.document.objects[h] {
+        ObjectType::Field(f) => f.referenced_objects.iter().any(|o| o.is_null()),
+        _ => false,
+    };
+    if ordered.iter().any(reads_nothing) {
+        return Ok(None);
     }
     let mut records = vec![];
     for h in ordered {
@@ -319,6 +310,7 @@ pub(super) fn capture(
                 .collect::<Result<_, Error>>()?,
         });
     }
+    w.fields.extend(ids.into_keys());
     Ok(Some(Graph {
         root: 0,
         next_id: records.len() as u64,

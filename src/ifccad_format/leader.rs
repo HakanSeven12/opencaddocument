@@ -174,7 +174,7 @@ pub(super) fn style_out(
     super::dimension::write_style(writer, name)?;
     let (id, base) = writer
         .dim_styles
-        .get(&name.to_ascii_lowercase())
+        .get(&name_key(name))
         .cloned()
         .ok_or_else(|| {
             annotation::invalid(&format!("leader/FCF missing dimension style {name}"))
@@ -428,8 +428,12 @@ pub(super) fn tolerance_in(
         .map(|s| s.handle);
     Ok(EntityType::Tolerance(target))
 }
-pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
+/// Name what each leader points its text or label at. One that points at what
+/// is no annotation in IFCCAD is kept as CAD has it.
+pub(super) fn link_export(writer: &mut Writer) {
+    let mut refused = Vec::new();
     let ids = &writer.entity_ids;
+    let sources: HashMap<_, _> = ids.iter().map(|(handle, id)| (*id, *handle)).collect();
     let targets: HashMap<_, _> = writer
         .document
         .entities()
@@ -440,57 +444,54 @@ pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
             _ => None,
         })
         .collect();
-    for entity in writer
-        .drawing
-        .blocks
-        .iter_mut()
-        .flat_map(|b| &mut b.entities)
-        .chain(
-            writer
-                .drawing
-                .paper_layouts
-                .iter_mut()
-                .flat_map(|l| &mut l.entities),
-        )
-        .chain(&mut writer.drawing.model.entities)
-    {
+    let annotations: HashMap<_, _> = (records::entity_lists(&mut writer.drawing).enumerate())
+        .flat_map(|(list, entities)| entities.iter().map(move |entity| (list, entity)))
+        .filter_map(|(list, entity)| {
+            let entity = entity.as_native()?;
+            let kind = match entity.kind {
+                IfccadEntityKind::MText(_) => IfccadLeaderAnnotationKind::MText,
+                IfccadEntityKind::Tolerance(_) => IfccadLeaderAnnotationKind::Tolerance,
+                IfccadEntityKind::BlockInstance { .. } => IfccadLeaderAnnotationKind::Block,
+                _ => return None,
+            };
+            Some(((list, entity.id), kind))
+        })
+        .collect();
+    let entities = (records::entity_lists(&mut writer.drawing).enumerate())
+        .flat_map(|(list, entities)| entities.iter_mut().map(move |entity| (list, entity)));
+    for (list, entity) in entities {
         let IfccadEntity::Native(entity) = entity else {
             continue;
         };
-        let source = ids
-            .iter()
-            .find_map(|(handle, id)| (*id == entity.id).then_some(handle));
+        let source = sources.get(&entity.id);
         match &mut entity.kind {
             IfccadEntityKind::Leader(leader) => {
                 if let Some(target) = source.and_then(|h| targets.get(h)) {
-                    leader.annotation_entity = Some(*ids.get(target).ok_or_else(|| {
-                        annotation::invalid("LEADER annotation target was not converted")
-                    })?);
+                    let is_annotation =
+                        |id: &u64| annotations.get(&(list, *id)) == Some(&leader.annotation_kind);
+                    leader.annotation_entity = ids.get(target).copied().filter(is_annotation);
+                    if leader.annotation_entity.is_none() {
+                        refused.push((source, "LEADER annotation target is no annotation"));
+                    }
                 }
             }
             IfccadEntityKind::MultiLeader(value) => {
                 let Some(EntityType::MultiLeader(original)) =
                     source.and_then(|h| writer.document.get_entity(*h))
                 else {
-                    return Err(annotation::invalid(
-                        "missing MLeader source for label binding",
-                    ));
+                    continue;
                 };
                 for (label, original) in value
                     .block_labels
                     .iter_mut()
                     .zip(&original.block_attributes)
                 {
-                    label.definition_id = original
-                        .attribute_definition_handle
-                        .filter(|h| !h.is_null())
-                        .map(|h| {
-                            ids.get(&h).copied().ok_or_else(|| {
-                                annotation::invalid("MLeader ATTDEF target was not converted")
-                            })
-                        })
-                        .transpose()?;
-                    if label.definition_id.is_none() {
+                    let definition =
+                        (original.attribute_definition_handle).filter(|h| !h.is_null());
+                    label.definition_id = definition.and_then(|h| ids.get(&h).copied());
+                    if label.definition_id.is_none() && definition.is_some() {
+                        refused.push((source, "MLeader ATTDEF target was not converted"));
+                    } else if label.definition_id.is_none() {
                         writer.losses.note(format!(
                             "MLeader {} label {} has no direct ATTDEF binding",
                             entity.id, label.key
@@ -501,7 +502,11 @@ pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
             _ => {}
         }
     }
-    Ok(())
+    for (source, reason) in refused {
+        if let Some(handle) = source {
+            writer.leave_out(*handle, reason.to_owned());
+        }
+    }
 }
 pub(super) fn link_import(
     drawing: &IfccadDocument,

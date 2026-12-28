@@ -38,7 +38,7 @@ fn classic_ascii_defaults_and_explicit_zero_keep_effective_widths() {
         vec![[0.25, 0.5], [0., 0.5], [0.25, 0.]]
     );
     assert!(out
-        .losses
+        .remarks
         .iter()
         .any(|l| l.message.contains("default/override")));
     // DWG independently transports the codec's numeric vertex widths.

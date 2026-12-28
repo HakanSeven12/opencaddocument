@@ -14,94 +14,6 @@ fn native_entities(drawing: &IfccadDocument) -> impl Iterator<Item = &IfccadEnti
         .chain(drawing.blocks.iter().flat_map(|b| &b.entities))
 }
 
-pub(super) fn diagnose_dependency_losses(writer: &mut Writer<'_>) {
-    for dependency in &writer.document.file_dependencies {
-        let bindings: Vec<_> = writer
-            .document
-            .block_records
-            .iter()
-            .filter(|record| {
-                if !writer.external_sources.contains_key(&record.handle)
-                    || !dependency.feature.eq_ignore_ascii_case("Acad:XRef")
-                {
-                    return false;
-                }
-                let matches = dependency
-                    .file_name
-                    .replace('\\', "/")
-                    .eq_ignore_ascii_case(&record.xref_path.replace('\\', "/"));
-                #[cfg(feature = "mline-pilot")]
-                let matches = matches
-                    || writer
-                        .roundtrip
-                        .and_then(|context| context.external_source(record.handle))
-                        .is_some_and(|source| {
-                            external_sources::external_source_location_to_cad_path(&source.location)
-                                .is_ok_and(|path| {
-                                    dependency
-                                        .file_name
-                                        .replace('\\', "/")
-                                        .eq_ignore_ascii_case(&path.replace('\\', "/"))
-                                })
-                        });
-                matches
-            })
-            .collect();
-        let Some(binding) = bindings.first() else {
-            writer.losses.note(format!(
-                "unbound FileDepList record {}: {}",
-                dependency.feature, dependency.file_name
-            ));
-            continue;
-        };
-        let source_id = writer.external_sources[&binding.handle];
-        let expected = writer
-            .drawing
-            .external_sources
-            .iter()
-            .find(|source| source.id == source_id)
-            .and_then(|source| source.source.fingerprint_guid());
-        if dependency
-            .fingerprint_guid
-            .as_deref()
-            .and_then(ifccad::normalize_ifccad_fingerprint_guid)
-            .as_deref()
-            != expected
-        {
-            writer.losses.note(format!(
-                "FileDepList identity differs from retained native source {}",
-                dependency.file_name
-            ));
-        }
-        let references = native_entities(&writer.drawing)
-            .filter_map(IfccadEntity::as_native)
-            .filter(|e| matches!(&e.kind, IfccadEntityKind::Xref(x) if bindings.iter().any(|r| x.target == IfccadXrefTarget::Drawing(writer.external_sources[&r.handle]))))
-            .count();
-        if dependency
-            .fingerprint_guid
-            .as_deref()
-            .is_some_and(|g| ifccad::normalize_ifccad_fingerprint_guid(g).is_none())
-        {
-            writer.losses.note(format!(
-                "invalid FileDepList FingerprintGUID for {}",
-                dependency.file_name
-            ));
-        }
-        if !dependency.found_path.is_empty()
-            || dependency.version_guid.is_some()
-            || dependency.timestamp != 0
-            || dependency.file_size != 0
-            || !dependency.affects_graphics
-            || dependency.reference_count as usize != references
-        {
-            writer.losses.note(format!(
-                "FileDepList metadata beyond native source identity for {}",
-                dependency.file_name
-            ));
-        }
-    }
-}
-
 pub(super) fn sources_in(
     drawing: &IfccadDocument,
     document: &mut Document,
@@ -176,9 +88,7 @@ pub(super) fn sources_in(
                 }
             }
             let mut record = BlockRecord::new(name.clone());
-            record.handle = document.allocate_handle();
-            record.block_entity_handle = document.allocate_handle();
-            record.block_end_handle = document.allocate_handle();
+            names.identities.own_block(document, &mut record);
             record.flags.is_xref = true;
             record.flags.is_xref_overlay = reference_type == IfccadXrefReferenceType::Overlay;
             record.xref_path = path.clone();
@@ -301,23 +211,28 @@ impl Writer<'_> {
                 };
             let fingerprint_guid =
                 external_sources::dwg_xref_fingerprint_guid(self.document, record)?;
+            let base_point = array(record.base_point);
+            let insertion_unit = (record.units != 0).then(|| unit_name(record.units));
             IfccadExternalSource {
                 id: self.drawing.id_counters.allocate_external_source_id()?,
                 name: record.name.clone(),
                 location,
                 cad_path_spelling: Some(record.xref_path.clone()),
-                source: if record.xref_path.to_ascii_lowercase().ends_with(".dxf") {
-                    IfccadExternalSourceContent::Dxf {
-                        base_point: array(record.base_point),
-                        insertion_unit: (record.units != 0).then(|| unit_name(record.units)),
+                source: match extension(&record.xref_path).as_str() {
+                    "ifccad" | "ifcx" | "cbor" => IfccadExternalSourceContent::Ifccad {
+                        base_point,
+                        insertion_unit,
+                    },
+                    "dxf" => IfccadExternalSourceContent::Dxf {
+                        base_point,
+                        insertion_unit,
                         fingerprint_guid,
-                    }
-                } else {
-                    IfccadExternalSourceContent::Dwg {
-                        base_point: array(record.base_point),
-                        insertion_unit: (record.units != 0).then(|| unit_name(record.units)),
+                    },
+                    _ => IfccadExternalSourceContent::Dwg {
+                        base_point,
+                        insertion_unit,
                         fingerprint_guid,
-                    }
+                    },
                 },
             }
         };
@@ -377,4 +292,11 @@ impl Writer<'_> {
             },
         })))
     }
+}
+
+/// The extension in a CAD path, which can have separators of either kind.
+fn extension(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    extension.unwrap_or_default().to_ascii_lowercase()
 }

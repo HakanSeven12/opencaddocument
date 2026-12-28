@@ -45,7 +45,7 @@ pub struct BlockDefinitionReconstructionRequest {
 }
 
 #[derive(Clone, Copy)]
-enum Destination {
+pub(crate) enum Destination {
     ModelSpace(Handle),
     PaperSpace(Handle),
     BlockDefinition(Handle),
@@ -67,6 +67,11 @@ struct Request<'a> {
     roots: &'a [RootReconstruction],
     resources: &'a BTreeMap<SelectionRecordKey, ResourceAction>,
     external: &'a [ExternalBinding],
+    /// The handle of the one root, or null for a new one, in a target read
+    /// from the file that preserves it. That target numbers on from every
+    /// handle in the file, so content nobody can look into is no reason to
+    /// refuse.
+    restored_at: Option<Handle>,
 }
 
 impl<'a> From<&'a ReconstructionRequest> for Request<'a> {
@@ -77,6 +82,7 @@ impl<'a> From<&'a ReconstructionRequest> for Request<'a> {
             roots: &request.roots,
             resources: &request.resources,
             external: &request.external,
+            restored_at: None,
         }
     }
 }
@@ -259,6 +265,7 @@ pub(super) fn run_paperspace(
         roots: &request.roots,
         resources: &request.resources,
         external: &request.external,
+        restored_at: None,
     };
     run_with_order(selection, target, &request, order::Order::apply)
 }
@@ -274,6 +281,29 @@ pub(super) fn run_in_block_definition(
         roots: &request.roots,
         resources: &request.resources,
         external: &request.external,
+        restored_at: None,
+    };
+    run_with_order(selection, target, &request, order::Order::apply)
+}
+
+/// Put `root` back at `handle` in a document read from the file that
+/// preserves it, or at a new one when `handle` is null.
+#[cfg(feature = "mline-pilot")]
+pub(crate) fn restore(
+    selection: &DocumentSelection,
+    target: &Document,
+    destination: Destination,
+    handle: Handle,
+    root: RootReconstruction,
+    resources: &BTreeMap<SelectionRecordKey, ResourceAction>,
+) -> Result<ReconstructionOutcome, ReconstructionError> {
+    let request = Request {
+        destination,
+        coordinates: CoordinatePolicy::DrawingCoordinates,
+        roots: &[root],
+        resources,
+        external: &[],
+        restored_at: Some(handle),
     };
     run_with_order(selection, target, &request, order::Order::apply)
 }
@@ -356,25 +386,27 @@ fn run_with_order(
         .try_fold(0usize, |n, count| n.checked_add(*count))
         .ok_or_else(|| construction("child reservation count overflow"))?;
     let mut candidate = target.clone();
+    let restored_at = request.restored_at.filter(|handle| !handle.is_null());
     let count = if applied == 0 {
         0
     } else {
-        applied
+        (applied - usize::from(restored_at.is_some()))
             .checked_add(child_total)
             .and_then(|n| n.checked_add(used.values().filter(|r| r.payload.is_some()).count()))
             .and_then(|n| n.checked_add(order_count + usize::from(new_style)))
             .ok_or_else(|| construction("reservation count overflow"))?
     };
-    let reserved = if count == 0 {
-        None
-    } else {
-        Some(
-            candidate
-                .try_reserve_handles(count)
-                .map_err(ReconstructionError::Reservation)?,
-        )
+    let reserved: Vec<Handle> = match count {
+        0 => Vec::new(),
+        _ if request.restored_at.is_some() => {
+            (0..count).map(|_| candidate.allocate_handle()).collect()
+        }
+        _ => (candidate.try_reserve_handles(count))
+            .map_err(ReconstructionError::Reservation)?
+            .into_iter()
+            .collect(),
     };
-    let mut ids = reserved.into_iter().flatten();
+    let mut ids = reserved.into_iter();
     let mut next = || {
         ids.next()
             .ok_or_else(|| construction("reservation range shorter than plan"))
@@ -403,7 +435,7 @@ fn run_with_order(
     }
     let mut placements = Vec::with_capacity(applied);
     for order in orders {
-        placements.push((order, next()?));
+        placements.push((order, restored_at.map_or_else(&mut next, Ok)?));
     }
     let order_handles: Vec<_> = if applied == 0 {
         Vec::new()

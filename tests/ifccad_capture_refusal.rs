@@ -37,7 +37,7 @@ fn polyline_with_xdata_converts_natively_and_names_the_application() {
 }
 
 #[test]
-fn mline_with_a_reactor_is_named_and_the_others_stay_preserved() {
+fn mline_with_a_reactor_keeps_it_and_the_others_stay_preserved() {
     let mut source = Document::new();
     let kept = source
         .add_entity(EntityType::MLine(MLine::from_points(&[
@@ -48,18 +48,19 @@ fn mline_with_a_reactor_is_named_and_the_others_stay_preserved() {
     let mut refused =
         MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
     refused.common.reactors.push(kept);
-    source.add_entity(EntityType::MLine(refused)).unwrap();
+    let refused = source.add_entity(EntityType::MLine(refused)).unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(out.entity_ids.contains_key(&kept));
-    assert!(loss_for(&out, "MLINE not preserved").contains("1 reactor(s)"));
+    let back = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    assert_eq!(back.get_entity(refused).unwrap().common().reactors, [kept]);
 }
 
 /// A refused record the root only depends on (its MLINE style, with a reactor
-/// to a dictionary) keeps that root out and names the dependency; the export
-/// goes on and the MLINE on the standard style stays preserved (#47).
+/// to a dictionary) goes along with that root as a CAD record; the export goes
+/// on and the MLINE on the standard style stays preserved (#47).
 #[test]
-fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
+fn mline_whose_style_has_a_reactor_keeps_it_and_the_others_stay_preserved() {
     use opencaddocument::objects::{MLineStyle, ObjectType};
     let mut source = Document::new();
     let kept = source
@@ -83,14 +84,15 @@ fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
         MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
     refused.style_handle = Some(style);
     refused.style_name = "REACTED".into();
-    source.add_entity(EntityType::MLine(refused)).unwrap();
+    let refused = source.add_entity(EntityType::MLine(refused)).unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(out.entity_ids.contains_key(&kept));
-    let loss = loss_for(&out, "MLINE not preserved");
-    assert!(
-        loss.contains("dependency Object") && loss.contains("1 reactor(s)"),
-        "{loss}"
-    );
     assert!(out.drawing.preservation.is_some());
+    let back = Ifccad.import_ifccad(&out.drawing).unwrap().document;
+    assert!(matches!(
+        back.get_entity(refused),
+        Some(EntityType::MLine(line)) if line.style_name == "REACTED"
+    ));
+    assert_eq!(back.object_reactors(style), [dictionary]);
 }

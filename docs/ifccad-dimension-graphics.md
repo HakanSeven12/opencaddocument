@@ -72,9 +72,8 @@ It is emitted only for an observed arithmetic residual or a changed listed
 derived value. Trigonometry alone does not trigger it; an unchanged identity
 produces no numeric note. The diagnostic claims no tolerance or maximum error.
 
-`Vec<Loss>` therefore also carries explicitly identified retention observations.
-A nonempty list does not imply an omitted picture. Content-loss gates use a
-separate internal store; retained notes cannot cause omission. Resources and notes
+These observations are in the outcome's `remarks`, not in its `losses`; a remark
+cannot cause omission. Resources and notes
 are staged together: a later failure publishes the omission reason and no
 retained-rounding note or partial picture resource. Existing content-loss strings
 and provenance/cache metadata reports keep their meaning.

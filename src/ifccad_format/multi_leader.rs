@@ -114,7 +114,7 @@ fn pattern_out(
         IfccadMode::Explicit(
             *writer
                 .line_patterns
-                .get(&pattern.name.to_ascii_lowercase())
+                .get(&name_key(&pattern.name))
                 .ok_or_else(|| annotation::invalid("missing native MLeader line pattern"))?,
         )
     })

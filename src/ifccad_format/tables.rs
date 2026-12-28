@@ -41,6 +41,7 @@ pub(super) fn read(
             }) => Some(*symbol_source_id),
             _ => None,
         })
+        .chain(records::shape_files(drawing))
         .collect();
     for source in drawing
         .external_sources
@@ -48,9 +49,13 @@ pub(super) fn read(
         .filter(|s| symbol_ids.contains(&s.id))
     {
         let mut style = TextStyle::new("");
-        style.handle = document.allocate_handle();
         style.is_shape_file = true;
         style.font_file = file_sources::cad_path(source)?;
+        style.handle = (names.identities).own(document, &identity::shape_file(&style.font_file));
+        // The drawing and a reference of it can draw from the same file.
+        if (document.text_styles.iter()).any(|other| other.handle == style.handle) {
+            style.handle = document.allocate_handle();
+        }
         let handle = style.handle;
         document.text_styles.add_allow_duplicate(style);
         names.symbols.insert(source.id, handle);
@@ -80,19 +85,12 @@ pub(super) fn read(
         converted.flags.backward = properties.creation_backward;
         converted.flags.upside_down = properties.creation_upside_down;
         converted.annotative = style.annotation.enabled;
-        let handle = match document.text_styles.get_mut(&style.name) {
-            Some(existing) => {
-                converted.handle = existing.handle;
-                *existing = converted;
-                existing.handle
-            }
-            None => {
-                converted.handle = document.allocate_handle();
-                let handle = converted.handle;
-                document.text_styles.add(converted)?;
-                handle
-            }
-        };
+        let existing = document.text_styles.get(&style.name).map(|v| v.handle);
+        let handle = names
+            .identities
+            .place(document, Domain::TextStyle, style.id.0, existing);
+        converted.handle = handle;
+        document.text_styles.add_or_replace(converted);
         if style.annotation.orientation == ifccad::IfccadAnnotationOrientation::MatchLayout {
             annotation::import_orientation(style.annotation.orientation, handle, document)?;
         }
@@ -123,10 +121,11 @@ pub(super) fn read(
             });
         }
         converted.pattern_length = converted.elements.iter().map(|e| e.length.abs()).sum();
-        converted.handle = match document.line_types.get(&pattern.name) {
-            Some(existing) => existing.handle,
-            None => document.allocate_handle(),
-        };
+        let existing = document.line_types.get(&pattern.name).map(|v| v.handle);
+        converted.handle =
+            names
+                .identities
+                .place(document, Domain::LinePattern, pattern.id.0, existing);
         document.line_types.add_or_replace(converted);
     }
 
@@ -152,19 +151,12 @@ pub(super) fn read(
         converted.flags.locked = layer.locked;
         converted.flags.frozen_in_new_viewport = layer.frozen_in_new_viewports;
         converted.is_plottable = layer.plottable;
-        let handle = match document.layers.get_mut(&layer.name) {
-            Some(existing) => {
-                converted.handle = existing.handle;
-                *existing = converted;
-                existing.handle
-            }
-            None => {
-                converted.handle = document.allocate_handle();
-                let handle = converted.handle;
-                document.layers.add(converted)?;
-                handle
-            }
-        };
+        let existing = document.layers.get(&layer.name).map(|v| v.handle);
+        let handle = names
+            .identities
+            .place(document, Domain::Layer, layer.id, existing);
+        converted.handle = handle;
+        document.layers.add_or_replace(converted);
         note_indexed_color_loss(
             losses,
             &layer.appearance.color,
@@ -175,18 +167,17 @@ pub(super) fn read(
         names.layer_handles.insert(layer.id, handle);
     }
 
-    let mut ucs_names = HashMap::new();
     for ucs in &drawing.ucs_definitions {
-        ucs_names.insert(ucs.id, ucs.name.clone());
+        names.ucs.insert(ucs.id, ucs.name.clone());
         let mut converted = Ucs::new(ucs.name.clone());
         converted.origin = vector(ucs.frame.origin().components());
         converted.x_axis = vector(ucs.frame.x_axis().components());
         converted.y_axis = vector(ucs.frame.y_axis().components());
         converted.elevation = ucs.elevation;
-        converted.handle = match document.ucss.get(&ucs.name) {
-            Some(existing) => existing.handle,
-            None => document.allocate_handle(),
-        };
+        let existing = document.ucss.get(&ucs.name).map(|v| v.handle);
+        converted.handle = names
+            .identities
+            .place(document, Domain::Ucs, ucs.id.0, existing);
         document.ucss.add_or_replace(converted);
     }
     let current = drawing
@@ -195,7 +186,7 @@ pub(super) fn read(
         .and_then(|state| state.current_model_ucs);
     let (name, frame) = match current {
         Some(IfccadUcsSelection::Named(id)) => (
-            ucs_names.get(&id).cloned().unwrap_or_default(),
+            names.ucs.get(&id).cloned().unwrap_or_default(),
             drawing
                 .ucs_definitions
                 .iter()
@@ -230,7 +221,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     for style in document
         .text_styles
         .iter()
-        .filter(|style| style.is_shape_file && !style.xref_dependent)
+        .filter(|style| style.is_shape_file)
     {
         let id = file_sources::register(
             writer,
@@ -242,7 +233,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     }
 
     for style in document.text_styles.iter() {
-        if style.is_shape_file || style.name.is_empty() || style.xref_dependent {
+        if style.is_shape_file || style.name.is_empty() {
             continue;
         }
         let font = font::font_from_cad_style(
@@ -263,8 +254,11 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         properties.last_used_height = (style.last_height >= 0.0).then_some(style.last_height);
         properties.creation_backward = style.flags.backward;
         properties.creation_upside_down = style.flags.upside_down;
-        let id = writer.drawing.id_counters.allocate_text_style_id()?;
-        writer.styles.insert(style.name.to_ascii_lowercase(), id);
+        let id = match writer.identities.id(Domain::TextStyle, style.handle) {
+            Some(id) => IfccadTextStyleId(id),
+            None => writer.drawing.id_counters.allocate_text_style_id()?,
+        };
+        writer.styles.insert(name_key(&style.name), id);
         writer.style_handles.insert(style.handle, id);
         let annotation = annotation::export_definition(
             document,
@@ -283,10 +277,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
 
     // The template's continuous pattern (id 0) stands for the document's.
     for linetype in document.line_types.iter() {
-        if linetype.xref_dependent {
-            continue;
-        }
-        let key = linetype.name.to_ascii_lowercase();
+        let key = name_key(&linetype.name);
         if key == "bylayer" || key == "byblock" {
             continue;
         }
@@ -329,16 +320,17 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
         if pattern.len() != linetype.elements.len()
             || validate_line_pattern_values(&pattern).is_err()
         {
-            writer
-                .losses
-                .note(format!("the pattern of linetype {}", linetype.name));
+            writer.losses.located_loss(
+                linetype.handle,
+                format!("the pattern of linetype {}: not converted", linetype.name),
+            );
             pattern.clear();
         }
         let description = (!linetype.description.is_empty()).then(|| linetype.description.clone());
         #[cfg(feature = "mline-pilot")]
         let retained = writer
             .roundtrip
-            .and_then(|context| context.pattern_id(linetype.handle));
+            .and_then(|context| context.pattern_id(linetype));
         #[cfg(not(feature = "mline-pilot"))]
         let retained = None;
         if key == "continuous"
@@ -362,7 +354,8 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             writer.line_patterns.insert(key, IfccadLinePatternId(0));
             continue;
         }
-        let id = match retained {
+        let own = writer.identities.id(Domain::LinePattern, linetype.handle);
+        let id = match retained.or(own.map(IfccadLinePatternId)) {
             Some(id) => id,
             None => writer.drawing.id_counters.allocate_line_pattern_id()?,
         };
@@ -382,55 +375,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
     }
 
     for layer in document.layers.iter() {
-        if layer.flags.xref_dependent {
-            continue;
-        }
-        let line_pattern = match writer
-            .line_patterns
-            .get(&layer.line_type.to_ascii_lowercase())
-        {
-            Some(id) => *id,
-            None => {
-                writer
-                    .losses
-                    .note(format!("the linetype of layer {}", layer.name));
-                writer
-                    .line_patterns
-                    .get("continuous")
-                    .copied()
-                    .unwrap_or(IfccadLinePatternId(0))
-            }
-        };
-        #[cfg(feature = "mline-pilot")]
-        let retained = writer
-            .roundtrip
-            .and_then(|context| context.layer_id(layer.handle));
-        #[cfg(not(feature = "mline-pilot"))]
-        let retained = None;
-        let id = match retained {
-            Some(id) => id,
-            None => writer.drawing.id_counters.allocate_layer_id()?,
-        };
-        writer.layers.insert(layer.name.to_ascii_lowercase(), id);
-        writer.drawing.layers.push(IfccadLayer {
-            id,
-            name: layer.name.clone(),
-            description: (!layer.description.is_empty()).then(|| layer.description.clone()),
-            visible: !layer.is_off(),
-            frozen: layer.is_frozen(),
-            locked: layer.is_locked(),
-            plottable: layer.is_plottable,
-            frozen_in_new_viewports: layer.flags.frozen_in_new_viewport,
-            appearance: IfccadLayerAppearance {
-                color: color_out(layer.color).unwrap_or(IfccadColor::Foreground),
-                opacity: match layer.transparency {
-                    Transparency::Explicit(amount) => 1.0 - f64::from(amount) / 255.0,
-                    _ => 1.0,
-                },
-                line_pattern,
-                line_weight: weight_out(layer.line_weight).unwrap_or(0.25),
-            },
-        });
+        layer_out(writer, layer)?;
     }
 
     for ucs in document.ucss.iter() {
@@ -438,8 +383,11 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             writer.losses.note(format!("UCS {}", ucs.name));
             continue;
         };
-        let id = writer.drawing.id_counters.allocate_ucs_id()?;
-        writer.ucs_ids.insert(ucs.name.to_ascii_lowercase(), id);
+        let id = match writer.identities.id(Domain::Ucs, ucs.handle) {
+            Some(id) => IfccadUcsId(id),
+            None => writer.drawing.id_counters.allocate_ucs_id()?,
+        };
+        writer.ucs_ids.insert(name_key(&ucs.name), id);
         writer.drawing.ucs_definitions.push(IfccadUcsDefinition {
             id,
             name: ucs.name.clone(),
@@ -447,10 +395,7 @@ pub(super) fn write(writer: &mut Writer) -> Result<(), Error> {
             elevation: ucs.elevation,
         });
     }
-    let current = match writer
-        .ucs_ids
-        .get(&header.model_space_ucs_name.to_ascii_lowercase())
-    {
+    let current = match writer.ucs_ids.get(&name_key(&header.model_space_ucs_name)) {
         Some(id) => Some(IfccadUcsSelection::Named(*id)),
         None => frame_out(
             header.model_space_ucs_origin,
@@ -537,15 +482,69 @@ fn marker_in(marker: &IfccadLinePatternMarker, names: &Names) -> Option<LineType
     })
 }
 
-/// A UCS frame, if its axes are the unit, perpendicular pair IFCX requires.
+/// A UCS frame, if its axes span a plane. IFCX wants a unit, perpendicular
+/// pair; axes that are so only to a few digits become the nearest such pair,
+/// and the record of the UCS keeps the digits.
 fn frame_out(origin: Vector3, x: Vector3, y: Vector3) -> Option<CoordinateFrame3> {
-    let kernel = |v: Vector3| KernelVector::new(v.x, v.y, v.z);
-    CoordinateFrame3::try_new(
-        Point3::new(origin.x, origin.y, origin.z),
-        kernel(x),
-        kernel(y),
-    )
-    .ok()
+    let frame = |x: Vector3, y: Vector3| {
+        CoordinateFrame3::try_new(
+            Point3::new(origin.x, origin.y, origin.z),
+            KernelVector::new(x.x, x.y, x.z),
+            KernelVector::new(y.x, y.y, y.z),
+        )
+        .ok()
+    };
+    frame(x, y).or_else(|| {
+        let x = x.normalize();
+        frame(x, (y - x * x.dot(&y)).normalize())
+    })
+}
+
+/// Add `layer` to the drawing and return its id there.
+pub(super) fn layer_out(writer: &mut Writer, layer: &Layer) -> Result<u64, Error> {
+    let line_pattern = match writer.line_patterns.get(&name_key(&layer.line_type)) {
+        Some(id) => *id,
+        None => {
+            writer.losses.located_loss(
+                layer.handle,
+                format!("the linetype of layer {}: not converted", layer.name),
+            );
+            writer
+                .line_patterns
+                .get("continuous")
+                .copied()
+                .unwrap_or(IfccadLinePatternId(0))
+        }
+    };
+    #[cfg(feature = "mline-pilot")]
+    let retained = writer.roundtrip.and_then(|context| context.layer_id(layer));
+    #[cfg(not(feature = "mline-pilot"))]
+    let retained = None;
+    let id = match retained.or_else(|| writer.identities.id(Domain::Layer, layer.handle)) {
+        Some(id) => id,
+        None => writer.drawing.id_counters.allocate_layer_id()?,
+    };
+    writer.layers.insert(name_key(&layer.name), id);
+    writer.drawing.layers.push(IfccadLayer {
+        id,
+        name: layer.name.clone(),
+        description: (!layer.description.is_empty()).then(|| layer.description.clone()),
+        visible: !layer.is_off(),
+        frozen: layer.is_frozen(),
+        locked: layer.is_locked(),
+        plottable: layer.is_plottable,
+        frozen_in_new_viewports: layer.flags.frozen_in_new_viewport,
+        appearance: IfccadLayerAppearance {
+            color: color_out(layer.color).unwrap_or(IfccadColor::Foreground),
+            opacity: match layer.transparency {
+                Transparency::Explicit(amount) => 1.0 - f64::from(amount) / 255.0,
+                _ => 1.0,
+            },
+            line_pattern,
+            line_weight: weight_out(layer.line_weight).unwrap_or(0.25),
+        },
+    });
+    Ok(id)
 }
 
 /// PDMODE and PDSIZE.
