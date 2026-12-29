@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     entities::{
-        EntityCommon, Line, MLine, MLineFlags, MLineJustification, MLineSegment, MLineVertex,
+        EntityCommon, EntityExtras, Line, MLine, MLineFlags, MLineJustification, MLineSegment,
+        MLineVertex,
     },
     objects::{MLineStyle, MLineStyleElement, MLineStyleFlags},
     tables::{Layer, LayerFlags, LineType, LineTypeElement},
@@ -131,7 +132,6 @@ impl Common {
             linetype_handle,
             linetype_scale,
             transparency,
-            color_name,
             invisible,
             owner_handle,
             material_flags,
@@ -139,6 +139,12 @@ impl Common {
             plotstyle_flags,
             entity_mode,
             extended_data,
+            has_ds_data,
+            raw_record,
+            extras: _,
+        } = value;
+        let EntityExtras {
+            color_name,
             graphic_data,
             reactors,
             xdictionary_handle,
@@ -149,9 +155,7 @@ impl Common {
             material_handle,
             plotstyle_handle,
             r12_metadata,
-            has_ds_data,
-            raw_record,
-        } = value;
+        } = &**value;
         common_flags(*material_flags, *plotstyle_flags, *entity_mode)?;
         if !extended_data.records().is_empty()
             || !extended_data.raw_dwg_eed.is_empty()
@@ -223,7 +227,6 @@ impl Common {
             linetype_handle: linetype_handle.map(Handle::new),
             linetype_scale: f64::from_bits(linetype_scale),
             transparency: transparency.into(),
-            color_name,
             invisible,
             owner_handle: Handle::new(owner_handle),
             material_flags,
@@ -231,18 +234,14 @@ impl Common {
             plotstyle_flags,
             entity_mode,
             extended_data: Default::default(),
-            graphic_data: None,
-            reactors: Vec::new(),
-            xdictionary_handle: None,
-            color_book_handle: None,
-            full_visual_style_handle: None,
-            face_visual_style_handle: None,
-            edge_visual_style_handle: None,
-            material_handle: None,
-            plotstyle_handle: None,
-            r12_metadata: None,
             has_ds_data: false,
             raw_record: None,
+            extras: color_name.map(|name| {
+                Box::new(EntityExtras {
+                    color_name: Some(name),
+                    ..EntityExtras::default()
+                })
+            }),
         })
     }
 }

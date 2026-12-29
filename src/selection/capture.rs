@@ -1,7 +1,7 @@
 use super::references::{describe, EndpointSpec, Reference, SourceIndex};
 use super::*;
 use crate::{
-    entities::{EntityCommon, EntityType, Line, MLine, MLineSegment, MLineVertex},
+    entities::{EntityCommon, EntityExtras, EntityType, Line, MLine, MLineSegment, MLineVertex},
     objects::{MLineStyle, MLineStyleElement, ObjectType},
     tables::{Layer, LayerFlags, LineType, LineTypeElement},
 };
@@ -384,27 +384,31 @@ impl Capture<'_> {
             linetype_handle: _,
             linetype_scale: _,
             transparency: _,
-            color_name: _,
             invisible: _,
             extended_data,
+            owner_handle,
+            material_flags,
+            shadow_flags: _,
+            plotstyle_flags,
+            entity_mode,
+            has_ds_data,
+            raw_record,
+            extras,
+        } = c;
+        let mut empty = EntityExtras::default();
+        let EntityExtras {
+            color_name: _,
             graphic_data,
             reactors,
             xdictionary_handle,
-            owner_handle,
             color_book_handle,
             full_visual_style_handle,
             face_visual_style_handle,
             edge_visual_style_handle,
-            material_flags,
             material_handle,
-            shadow_flags: _,
-            plotstyle_flags,
             plotstyle_handle,
-            entity_mode,
             r12_metadata,
-            has_ds_data,
-            raw_record,
-        } = c;
+        } = extras.as_deref_mut().unwrap_or(&mut empty);
         let mut reasons = super::references::attachment_reasons(
             Some(&*extended_data),
             reactors.len(),
