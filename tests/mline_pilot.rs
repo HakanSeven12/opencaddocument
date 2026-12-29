@@ -24,10 +24,10 @@ fn paper_mlines_restore_and_retain_on_their_own_layouts() {
     for (name, x) in [("Layout1", 2.0), ("Sheet B", 12.0)] {
         source
             .add_entity_to_layout(
-                EntityType::MLine(MLine::from_points(&[
+                EntityType::MLine(Box::new(MLine::from_points(&[
                     Vector3::new(x, 3.0, 0.0),
                     Vector3::new(x + 5.0, 3.0, 0.0),
-                ])),
+                ]))),
                 name,
             )
             .unwrap();
@@ -183,20 +183,24 @@ fn nested_block_mlines_restore_and_retain_in_their_definition() {
             MLine::from_points(&[Vector3::new(x, 3.0, 0.0), Vector3::new(x + 5.0, 3.0, 0.0)]);
         mline.common.owner_handle = inner;
         mline.common.linetype = "ByBlock".into();
-        source.add_entity(EntityType::MLine(mline)).unwrap();
+        source
+            .add_entity(EntityType::MLine(Box::new(mline)))
+            .unwrap();
     }
     let mut line = Line::from_points(Vector3::ZERO, Vector3::new(1.0, 0.0, 0.0));
     line.common.owner_handle = inner;
     source.add_entity(EntityType::Line(line)).unwrap();
     let mut nested = Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0));
     nested.common.owner_handle = outer;
-    source.add_entity(EntityType::Insert(nested)).unwrap();
+    source
+        .add_entity(EntityType::Insert(Box::new(nested)))
+        .unwrap();
     for x in [50.0, 60.0] {
         source
-            .add_entity(EntityType::Insert(Insert::new(
+            .add_entity(EntityType::Insert(Box::new(Insert::new(
                 "Outer",
                 Vector3::new(x, 10.0, 0.0),
-            )))
+            ))))
             .unwrap();
     }
 
@@ -341,10 +345,10 @@ fn mline_pilot_roundtrips_existing_ifccad_envelope() {
     let mut source = Document::new();
     source.header.insertion_units = 4;
     source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::new(2.0, 3.0, 0.0),
             Vector3::new(5.0, 3.0, 0.0),
-        ])))
+        ]))))
         .unwrap();
     source
         .add_entity(EntityType::Line(Line::from_points(
@@ -414,7 +418,9 @@ fn custom_mline_source() -> Document {
     source
         .objects
         .insert(style.handle, ObjectType::MLineStyle(style));
-    source.add_entity(EntityType::MLine(root)).unwrap();
+    source
+        .add_entity(EntityType::MLine(Box::new(root)))
+        .unwrap();
     source
 }
 
@@ -633,13 +639,13 @@ fn custom_mline_blocked_by_unqualified_entity_survives_edit_and_reopen() {
     // Circle is now qualified by typed selection. Keep this test about a
     // genuinely unqualified name carrier, while retaining the editable circle.
     source
-        .add_entity(EntityType::Solid(
+        .add_entity(EntityType::Solid(Box::new(
             opencaddocument::entities::Solid::triangle(
                 Vector3::ZERO,
                 Vector3::UNIT_X,
                 Vector3::UNIT_Y,
             ),
-        ))
+        )))
         .unwrap();
     let (bytes, losses) = Ifccad.write(&source).unwrap();
     assert!(losses.is_empty(), "{losses:?}");
@@ -737,10 +743,10 @@ fn rejects_other_preservation_before_an_edit_can_drop_it() {
 
     let mut source = custom_mline_source();
     source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::new(12.0, 3.0, 0.0),
             Vector3::new(15.0, 3.0, 0.0),
-        ])))
+        ]))))
         .unwrap();
     let original = Ifccad.export_ifccad(&source).unwrap().drawing;
     for detached in [false, true] {

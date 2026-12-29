@@ -103,12 +103,12 @@ fn capture_external_layer(doc: &Document, roots: Vec<Handle>) -> DocumentSelecti
 }
 
 fn multiline(doc: &mut Document, x: f64) -> Handle {
-    doc.add_entity(EntityType::MLine(
+    doc.add_entity(EntityType::MLine(Box::new(
         opencaddocument::entities::MLine::from_points(&[
             Vector3::new(x, 0.0, 0.0),
             Vector3::new(x + 2.0, 0.0, 0.0),
         ]),
-    ))
+    )))
     .unwrap()
 }
 
@@ -333,7 +333,9 @@ fn create_cannot_activate_dangling_style_name() {
     let mut existing = MLine::from_points(&[Vector3::ZERO, Vector3::new(2.0, 0.0, 0.0)]);
     existing.style_name = "DANGLING".into();
     existing.style_handle = Some(Handle::new(1000));
-    target.add_entity(EntityType::MLine(existing)).unwrap();
+    target
+        .add_entity(EntityType::MLine(Box::new(existing)))
+        .unwrap();
     let mut input = request(&target);
     let mut add = root(a);
     add.layer = Some(target.layers.get("0").unwrap().handle);
@@ -449,7 +451,9 @@ fn conflicting_create_names_block_all_dependents_in_either_order() {
     let mut mline = MLine::from_points(&[Vector3::ZERO, Vector3::new(2.0, 0.0, 0.0)]);
     mline.style_name = "Alternate".into();
     mline.style_handle = Some(second_style);
-    let b = source.add_entity(EntityType::MLine(mline)).unwrap();
+    let b = source
+        .add_entity(EntityType::MLine(Box::new(mline)))
+        .unwrap();
     let selection = capture_external_layer(&source, vec![a, b]);
     let target = Document::new();
     let mut input = request(&target);

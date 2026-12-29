@@ -182,14 +182,14 @@ fn geometry_structure_boundaries_and_large_finite_direction() {
     cases.push(("ARC", EntityType::Arc(a)));
     let mut e = Ellipse::new();
     e.minor_axis_ratio = 2.0;
-    cases.push(("ELLIPSE", EntityType::Ellipse(e)));
+    cases.push(("ELLIPSE", EntityType::Ellipse(Box::new(e))));
     let mut l = LwPolyline::from_points(vec![
         opencaddocument::Vector2::ZERO,
         opencaddocument::Vector2::UNIT_X,
     ]);
     l.vertices[0].start_width = -1.0;
     cases.push(("LWPOLYLINE", EntityType::LwPolyline(l)));
-    cases.push(("SPLINE", EntityType::Spline(Spline::new())));
+    cases.push(("SPLINE", EntityType::Spline(Box::new(Spline::new()))));
     cases.push((
         "RAY",
         EntityType::Ray(Ray::new(Vector3::ZERO, Vector3::ZERO)),
@@ -257,18 +257,18 @@ fn gallery_cases() -> Vec<(&'static str, EntityType)> {
     ));
     cases.push((
         "MLINE",
-        EntityType::MLine(MLine::from_points(&[
+        EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::new(2.0, 3.0, 0.0),
             Vector3::new(7.0, 5.0, 0.0),
-        ])),
+        ]))),
     ));
     cases.push((
         "FIT_SPLINE",
-        EntityType::Spline(Spline::from_fit_points(vec![
+        EntityType::Spline(Box::new(Spline::from_fit_points(vec![
             Vector3::new(10.0, 0.0, 0.0),
             Vector3::new(12.0, 3.0, 0.0),
             Vector3::new(15.0, 0.0, 0.0),
-        ])),
+        ]))),
     ));
     let mut classic = Polyline2D::new();
     classic.elevation = 5.0;
@@ -285,7 +285,10 @@ fn gallery_cases() -> Vec<(&'static str, EntityType)> {
     classic.vertices[1].bulge = 0.5;
     classic.vertices[1].start_width = 1.0;
     classic.vertices[1].end_width = 2.0;
-    cases.push(("CLASSIC_POLYLINE", EntityType::Polyline2D(classic)));
+    cases.push((
+        "CLASSIC_POLYLINE",
+        EntityType::Polyline2D(Box::new(classic)),
+    ));
     cases
 }
 fn add_definition(doc: &mut Document, name: &str) -> opencaddocument::Handle {
@@ -468,15 +471,15 @@ fn mixed_gallery(format: &dyn opencaddocument::Format, extension: &str) {
     let outer = add_definition(&mut target, "Outer");
     add_member(
         &mut target,
-        EntityType::Insert(Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0))),
+        EntityType::Insert(Box::new(Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0)))),
         outer,
     );
     let placements = [50.0, 60.0].map(|x| {
         target
-            .add_entity(EntityType::Insert(Insert::new(
+            .add_entity(EntityType::Insert(Box::new(Insert::new(
                 "Outer",
                 Vector3::new(x, 10.0, 0.0),
-            )))
+            ))))
             .unwrap()
     });
     let owners = [

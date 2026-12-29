@@ -24,16 +24,23 @@ fn table_cell_and_regular_insert_share_a_partially_converted_block() {
     let inner = add_block("inner");
     let mut nested = Insert::new("inner", Vector3::ZERO);
     nested.common.owner_handle = outer;
-    document.add_entity(EntityType::Insert(nested)).unwrap();
+    document
+        .add_entity(EntityType::Insert(Box::new(nested)))
+        .unwrap();
     let mut circle = Circle::new();
     circle.radius = 1.0;
     circle.common.owner_handle = inner;
     document.add_entity(EntityType::Circle(circle)).unwrap();
     let mut mesh = Mesh::new();
     mesh.common.owner_handle = inner;
-    document.add_entity(EntityType::Mesh(mesh)).unwrap();
     document
-        .add_entity(EntityType::Insert(Insert::new("outer", Vector3::ZERO)))
+        .add_entity(EntityType::Mesh(Box::new(mesh)))
+        .unwrap();
+    document
+        .add_entity(EntityType::Insert(Box::new(Insert::new(
+            "outer",
+            Vector3::ZERO,
+        ))))
         .unwrap();
     let mut table = Table::new(Vector3::ZERO, 1, 1);
     table.rows[0].cells[0] = TableCell::block(outer);
@@ -599,10 +606,10 @@ fn grouped_gallery_reopens_through_ifcx_cbor_and_all_three_ac1032_writers() {
         .add_entity(EntityType::Table(Box::new(block_table)))
         .unwrap();
     document
-        .add_entity(EntityType::Insert(Insert::new(
+        .add_entity(EntityType::Insert(Box::new(Insert::new(
             "Block-owned table",
             Vector3::new(0.0, -1.5, 0.0),
-        )))
+        ))))
         .unwrap();
 
     let mut first = review_table(Vector3::new(0.0, 7.0, 0.0), 5, &[5.5, 4.0, 4.0]);

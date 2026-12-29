@@ -87,7 +87,8 @@ fn value_out(
     a: &AttributeEntity,
     definition: bool,
 ) -> Result<Option<IfccadAttributeValue>, Error> {
-    let Some(IfccadEntityKind::Text(t)) = w.kind(&EntityType::Text(outer_text(a)))? else {
+    let Some(IfccadEntityKind::Text(t)) = w.kind(&EntityType::Text(Box::new(outer_text(a))))?
+    else {
         return Ok(None);
     };
     let m_text = if let Some(m) = &a.embedded_mtext {
@@ -131,7 +132,7 @@ fn value_out(
     }
     let annotation = super::annotation_attributes::export(
         w,
-        &EntityType::AttributeEntity(a.clone()),
+        &EntityType::AttributeEntity(Box::new(a.clone())),
         &t,
         m_text.as_deref(),
     )?;
@@ -308,7 +309,7 @@ pub(super) fn definition_in(
     };
     d.line_count = a.line_count;
     d.embedded_mtext = a.embedded_mtext;
-    Some(EntityType::AttributeDefinition(d))
+    Some(EntityType::AttributeDefinition(Box::new(d)))
 }
 pub(super) fn children_in(
     doc: &mut Document,

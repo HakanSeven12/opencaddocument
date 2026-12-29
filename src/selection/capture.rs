@@ -569,7 +569,7 @@ impl Capture<'_> {
                             style_name: _,
                             style_element_count: _,
                             vertices,
-                        } = mline;
+                        } = &**mline;
                         for MLineVertex {
                             position: _,
                             direction: _,
@@ -586,7 +586,7 @@ impl Capture<'_> {
                         let had_raw_record = mline.common.raw_record.is_some();
                         let mut mline = mline.clone();
                         self.common(k, had_raw_record, &mut mline.common)?;
-                        SelectionPayload::MLine(Box::new(mline))
+                        SelectionPayload::MLine(Box::new(*mline))
                     }
                     entity if super::entity_policy::is_typed_root(entity) => {
                         if let EntityType::Polyline2D(value) = entity {

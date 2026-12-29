@@ -820,7 +820,7 @@ fn ensure_markers(document: &mut Document, record: Handle) -> Result<(), Error> 
         marker.common.handle = begin;
         marker.common.owner_handle = record;
         marker.common.entity_mode = Some(0);
-        document.add_entity(EntityType::Block(marker))?;
+        document.add_entity(EntityType::Block(Box::new(marker)))?;
     }
     if !end.is_null() && document.get_entity(end).is_none() {
         let mut marker = BlockEnd::new();

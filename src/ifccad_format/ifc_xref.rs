@@ -557,7 +557,7 @@ pub(super) fn add_blocks(
             (name, insert_records(definition, view, project_global_id)),
         );
         document.block_records.add(record)?;
-        document.add_entity(EntityType::Block(block))?;
+        document.add_entity(EntityType::Block(Box::new(block)))?;
         document.add_entity(EntityType::BlockEnd(end))?;
     }
     if !names.ifc_xrefs.is_empty() {

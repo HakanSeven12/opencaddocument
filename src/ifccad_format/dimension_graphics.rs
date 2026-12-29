@@ -684,7 +684,7 @@ fn install_picture(
     end.common.handle = record.block_end_handle;
     end.common.owner_handle = handle;
     document.block_records.add(record)?;
-    document.add_entity(EntityType::Block(start))?;
+    document.add_entity(EntityType::Block(Box::new(start)))?;
     document.add_entity(EntityType::BlockEnd(end))?;
     for mut part in parts {
         part.common_mut().owner_handle = handle;
@@ -1026,7 +1026,7 @@ fn headers<'a>(
     {
         return Err(invalid("conflicting picture block header ownership/name"));
     }
-    Ok((start, end))
+    Ok((start.map(|v| &**v), end))
 }
 
 fn numeric_tree(

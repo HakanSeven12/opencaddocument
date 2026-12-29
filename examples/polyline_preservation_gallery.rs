@@ -92,7 +92,7 @@ fn classic(y: f64) -> EntityType {
             v
         })
         .collect();
-    EntityType::Polyline2D(p)
+    EntityType::Polyline2D(Box::new(p))
 }
 fn block(doc: &mut Document, name: &str) -> Result<Handle> {
     let mut b = BlockRecord::new(name);
@@ -263,12 +263,12 @@ fn generate(directory: &Path) -> Result<()> {
     let outer = block(&mut source, "Outer")?;
     let mut nested = Insert::new("Inner", Vector3::new(4., 5., 0.));
     nested.common.owner_handle = outer;
-    source.add_entity(EntityType::Insert(nested))?;
+    source.add_entity(EntityType::Insert(Box::new(nested)))?;
     for x in [50., 60.] {
-        source.add_entity(EntityType::Insert(Insert::new(
+        source.add_entity(EntityType::Insert(Box::new(Insert::new(
             "Outer",
             Vector3::new(x, 10., 0.),
-        )))?;
+        ))))?;
     }
     let mut pairs = Vec::new();
     for scope in ["Model", "Layout1", "Sheet B", "Inner"] {

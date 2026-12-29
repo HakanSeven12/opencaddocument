@@ -56,7 +56,10 @@ pub fn gallery() -> Result<IfccadDocument, Box<dyn std::error::Error + Send + Sy
             a.embedded_mtext.as_mut().unwrap().height = 2.5;
             a.embedded_mtext.as_mut().unwrap().rectangle_width = 80.;
         }
-        defs.push((d.add_entity(EntityType::AttributeDefinition(a))?, i));
+        defs.push((
+            d.add_entity(EntityType::AttributeDefinition(Box::new(a)))?,
+            i,
+        ));
     }
     for (column, origin) in [
         (0, Vector3::new(0., 0., 0.)),
@@ -101,7 +104,7 @@ pub fn gallery() -> Result<IfccadDocument, Box<dyn std::error::Error + Send + Sy
             }
             ins.attributes.push(a);
         }
-        d.add_entity(EntityType::Insert(ins))?;
+        d.add_entity(EntityType::Insert(Box::new(ins)))?;
     }
     let line = d.add_entity(EntityType::Line(Line::from_points(
         Vector3::new(0., -175., 0.),
@@ -144,7 +147,9 @@ pub fn gallery() -> Result<IfccadDocument, Box<dyn std::error::Error + Send + Sy
             Vector3::new(0., -205., 0.),
         ),
     ] {
-        d.add_entity(EntityType::Text(Text::with_value(text, p).with_height(2.5)))?;
+        d.add_entity(EntityType::Text(Box::new(
+            Text::with_value(text, p).with_height(2.5),
+        )))?;
     }
     let exported = Ifccad.export_ifccad(&d)?;
     let mut n = exported.drawing;

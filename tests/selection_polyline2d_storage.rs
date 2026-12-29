@@ -11,7 +11,7 @@ fn simple_selection() -> opencaddocument::selection::DocumentSelection {
     let mut p = Polyline2D::new();
     p.vertices = vec![Vertex2D::new(Vector3::ZERO), Vertex2D::new(Vector3::UNIT_X)];
     let (source, request) =
-        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(p))]);
+        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(Box::new(p)))]);
     DocumentSelection::capture(&source, &request)
         .unwrap()
         .selection
@@ -22,7 +22,7 @@ fn mixed_leaves_and_classic_polyline_use_v5() {
     let mut cases = support::leaf_cases();
     let mut p = Polyline2D::new();
     p.vertices = vec![Vertex2D::new(Vector3::ZERO), Vertex2D::new(Vector3::UNIT_X)];
-    cases.push(("POLYLINE", EntityType::Polyline2D(p)));
+    cases.push(("POLYLINE", EntityType::Polyline2D(Box::new(p))));
     let (source, request) = support::source_with_leaves(cases);
     let selection = DocumentSelection::capture(&source, &request)
         .unwrap()
@@ -76,8 +76,10 @@ fn classic_polyline_is_typed_and_durable() {
     }
     polyline.vertices[1].bulge = 0.5;
     let expected = polyline.clone();
-    let (source, request) =
-        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(polyline))]);
+    let (source, request) = support::source_with_leaves(vec![(
+        "POLYLINE",
+        EntityType::Polyline2D(Box::new(polyline)),
+    )]);
     let selection = DocumentSelection::capture(&source, &request)
         .expect("ordinary classic POLYLINE must be selectable")
         .selection;
@@ -121,7 +123,7 @@ fn fitted_polyline_and_child_aliases_are_rejected() {
             p.seqend_handle = Some(Handle::new(900));
         }
         let (source, request) =
-            support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(p))]);
+            support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(Box::new(p)))]);
         assert!(DocumentSelection::capture(&source, &request).is_err());
     }
 }
@@ -134,7 +136,7 @@ fn child_dictionary_attachment_is_not_silently_discarded() {
     p.vertices = vec![Vertex2D::new(Vector3::ZERO), Vertex2D::new(Vector3::UNIT_X)];
     p.vertices[0].handle = child;
     let (mut source, request) =
-        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(p))]);
+        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(Box::new(p)))]);
     source.ensure_extension_dictionary(child);
     let error = DocumentSelection::capture(&source, &request).unwrap_err();
     assert_eq!(
@@ -171,7 +173,8 @@ fn high_owned_handles_are_data_but_not_selectable_roots() {
     p.vertices[0].handle = Handle::new(u64::MAX - 2);
     p.vertices[1].handle = Handle::new(u64::MAX - 1);
     p.seqend_handle = Some(Handle::new(u64::MAX));
-    let (source, req) = support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(p))]);
+    let (source, req) =
+        support::source_with_leaves(vec![("POLYLINE", EntityType::Polyline2D(Box::new(p)))]);
     let s = DocumentSelection::capture(&source, &req).unwrap().selection;
     assert_eq!(storage::decode(&storage::encode(&s).unwrap()).unwrap(), s);
     assert!(DocumentSelection::capture(

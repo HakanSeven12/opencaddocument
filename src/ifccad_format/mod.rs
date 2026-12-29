@@ -415,7 +415,7 @@ impl Ifccad {
             names.blocks.insert(block.id, block.name.clone());
             members.push((record.handle, &block.entities));
             document.block_records.add(record)?;
-            document.add_entity(EntityType::Block(start))?;
+            document.add_entity(EntityType::Block(Box::new(start)))?;
             document.add_entity(EntityType::BlockEnd(end))?;
         }
         leader::prepare_none_arrow(drawing, &mut document)?;
@@ -865,7 +865,9 @@ fn add_in(
         }
         IfccadEntityKind::Leader(source) => Some(leader::leader_in(source, document, names)?),
         IfccadEntityKind::Tolerance(source) => Some(leader::tolerance_in(source, document, names)?),
-        IfccadEntityKind::Spline(source) => Some(EntityType::Spline(spline::to_cad(source)?)),
+        IfccadEntityKind::Spline(source) => {
+            Some(EntityType::Spline(Box::new(spline::to_cad(source)?)))
+        }
         IfccadEntityKind::Table(source) => Some(EntityType::Table(Box::new(table::input(
             source, document, names,
         )?))),
@@ -1690,7 +1692,7 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
                 ellipse.start_parameter = start;
                 ellipse.end_parameter = start + sweep_parameter.abs();
             }
-            EntityType::Ellipse(ellipse)
+            EntityType::Ellipse(Box::new(ellipse))
         }
         IfccadEntityKind::PlanarPolyline {
             widths,
@@ -1745,7 +1747,7 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
             polyline.flags.closed = *closed;
             polyline.flags.linetype_continuous =
                 *line_pattern_generation == IfccadLinePatternGeneration::Continuous;
-            EntityType::Polyline3D(polyline)
+            EntityType::Polyline3D(Box::new(polyline))
         }
         IfccadEntityKind::Solid(quadrilateral) | IfccadEntityKind::Trace(quadrilateral) => {
             let (origin, normal, rotation) = placement_in(&quadrilateral.placement);
@@ -1757,7 +1759,7 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
                 .with_normal(normal)
                 .with_thickness(quadrilateral.thickness);
             solid.is_trace = matches!(kind, IfccadEntityKind::Trace(_));
-            EntityType::Solid(solid)
+            EntityType::Solid(Box::new(solid))
         }
         IfccadEntityKind::Text(text) => {
             let style = names.styles.get(&text.style_id)?;
@@ -1826,7 +1828,7 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
                         Some(origin + Vector3::new(length * cos, length * sin, 0.0));
                 }
             }
-            EntityType::Text(converted)
+            EntityType::Text(Box::new(converted))
         }
         IfccadEntityKind::MText(mtext) => return text::mtext_in(mtext, names, losses),
         IfccadEntityKind::Viewport(viewport) => {
@@ -1855,7 +1857,7 @@ fn entity_in(kind: &IfccadEntityKind, names: &Names, losses: &mut Losses) -> Opt
                 losses.note("BlockInstance scale cannot be represented by CAD INSERT setters");
                 return None;
             }
-            EntityType::Insert(insert)
+            EntityType::Insert(Box::new(insert))
         }
         _ => return None,
     })

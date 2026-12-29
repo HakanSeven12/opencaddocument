@@ -28,7 +28,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     text.value = "XREF".into();
     text.insertion_point = Vector3::new(10., 22., 0.);
     text.height = 0.5;
-    source.add_entity(EntityType::Text(text))?;
+    source.add_entity(EntityType::Text(Box::new(text)))?;
     for (name, format) in [
         ("Detail.dwg", &Dwg as &dyn Format),
         ("Detail.dxf", &Dxf as &dyn Format),

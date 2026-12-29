@@ -60,24 +60,26 @@ fn shared_mtext_and_attributed_insert_targets_survive_the_serialized_ifcx_route(
     let mut definition = AttributeDefinition::new("ID".into(), "Identity".into(), "default".into());
     definition.common.owner_handle = owner;
     source
-        .add_entity(EntityType::AttributeDefinition(definition))
+        .add_entity(EntityType::AttributeDefinition(Box::new(definition)))
         .unwrap();
     let mut insert = Insert::new("ANNOTATION_TARGET", Vector3::new(20., 10., 0.));
     insert
         .attributes
         .push(AttributeEntity::new("ID".into(), "B-42".into()));
-    let insert = source.add_entity(EntityType::Insert(insert)).unwrap();
+    let insert = source
+        .add_entity(EntityType::Insert(Box::new(insert)))
+        .unwrap();
     for (target, kind) in [
         (text, LeaderCreationType::WithText),
         (insert, LeaderCreationType::WithBlock),
     ] {
         for x in [0., 5.] {
             source
-                .add_entity(EntityType::Leader(
+                .add_entity(EntityType::Leader(Box::new(
                     Leader::two_point(Vector3::new(x, 0., 0.), Vector3::new(20., 10., 0.))
                         .with_creation_type(kind)
                         .with_annotation(target),
-                ))
+                )))
                 .unwrap();
         }
     }
@@ -230,7 +232,7 @@ fn block_labels_styles_and_physical_transports_keep_direct_binding() {
     let mut definition = AttributeDefinition::new("ID".into(), "Identity".into(), "default".into());
     definition.common.owner_handle = block_handle;
     let definition = document
-        .add_entity(EntityType::AttributeDefinition(definition))
+        .add_entity(EntityType::AttributeDefinition(Box::new(definition)))
         .unwrap();
     let mut style = MultiLeaderStyle::new("Custom leaders");
     style.handle = document.allocate_handle();
@@ -603,7 +605,9 @@ fn leader_in_arrow_definition_can_reference_a_later_dimension_style() {
         .with_creation_type(opencaddocument::entities::LeaderCreationType::NoAnnotation)
         .with_dimension_style("Zed");
     leader.common.owner_handle = owner;
-    let handle = document.add_entity(EntityType::Leader(leader)).unwrap();
+    let handle = document
+        .add_entity(EntityType::Leader(Box::new(leader)))
+        .unwrap();
     document.dim_styles.get_mut("Standard").unwrap().dimblk = owner;
     let native = Ifccad.export_ifccad(&document).unwrap();
     assert!(
@@ -630,7 +634,9 @@ fn explicit_equal_leader_style_overrides_keep_presence() {
         XDataValue::ControlString("}".into()),
     ];
     value.common.extended_data.upsert_record(record);
-    document.add_entity(EntityType::Leader(value)).unwrap();
+    document
+        .add_entity(EntityType::Leader(Box::new(value)))
+        .unwrap();
     let native = Ifccad.export_ifccad(&document).unwrap();
     let value = native
         .drawing
@@ -747,15 +753,17 @@ fn absent_arrow_is_distinct_from_a_custom_block_named_none() {
 fn classic_leader_keeps_ordinary_tolerance_target() {
     let mut document = Document::new();
     let tolerance = document
-        .add_entity(EntityType::Tolerance(Tolerance::with_text(
+        .add_entity(EntityType::Tolerance(Box::new(Tolerance::with_text(
             Vector3::new(10., 8., 0.),
             "{\\Fgdt;j}%%v0.1%%vA",
-        )))
+        ))))
         .unwrap();
     let leader = Leader::two_point(Vector3::new(0., 0., 0.), Vector3::new(10., 8., 0.))
         .with_annotation(tolerance)
         .with_creation_type(opencaddocument::entities::LeaderCreationType::WithTolerance);
-    let handle = document.add_entity(EntityType::Leader(leader)).unwrap();
+    let handle = document
+        .add_entity(EntityType::Leader(Box::new(leader)))
+        .unwrap();
     let exported = Ifccad.export_ifccad(&document).unwrap();
     let id = exported.entity_ids[&handle];
     let entity = exported

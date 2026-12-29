@@ -256,7 +256,7 @@ pub(super) fn prepare_root(
                 SelectionRecordKind::Object,
                 &mut resources,
             )?);
-            EntityType::MLine(v)
+            EntityType::MLine(Box::new(v))
         }
         _ => return Err(geometry()),
     };

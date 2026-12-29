@@ -355,14 +355,14 @@ fn a_drawing_round_trips_with_semantic_stability() {
     );
     ellipse.start_parameter = 1.0;
     ellipse.end_parameter = 4.0;
-    add(&mut document, EntityType::Ellipse(ellipse));
+    add(&mut document, EntityType::Ellipse(Box::new(ellipse)));
     add(
         &mut document,
-        EntityType::Polyline3D(Polyline3D::from_points(vec![
+        EntityType::Polyline3D(Box::new(Polyline3D::from_points(vec![
             Vector3::new(0.0, 0.0, 0.0),
             Vector3::new(1.0, 2.0, 3.0),
             Vector3::new(4.0, 5.0, 6.0),
-        ])),
+        ]))),
     );
     let mut trace = Solid::new(
         Vector3::new(0.0, 0.0, 1.0),
@@ -371,21 +371,21 @@ fn a_drawing_round_trips_with_semantic_stability() {
         Vector3::new(2.0, 2.0, 1.0),
     );
     trace.is_trace = true;
-    add(&mut document, EntityType::Solid(trace));
+    add(&mut document, EntityType::Solid(Box::new(trace)));
     let mut text = Text::new();
     text.value = "Hello".to_string();
     text.insertion_point = Vector3::new(3.0, 4.0, 0.0);
     text.height = 2.5;
     text.rotation = 0.25;
-    add(&mut document, EntityType::Text(text.clone()));
+    add(&mut document, EntityType::Text(Box::new(text.clone())));
     text.horizontal_alignment = TextHorizontalAlignment::Center;
     text.vertical_alignment = TextVerticalAlignment::Middle;
     text.alignment_point = Some(Vector3::new(7.0, 4.0, 0.0));
-    add(&mut document, EntityType::Text(text.clone()));
+    add(&mut document, EntityType::Text(Box::new(text.clone())));
     text.horizontal_alignment = TextHorizontalAlignment::Aligned;
     text.vertical_alignment = TextVerticalAlignment::Baseline;
     text.alignment_point = Some(Vector3::new(13.0, 9.0, 0.0));
-    add(&mut document, EntityType::Text(text));
+    add(&mut document, EntityType::Text(Box::new(text)));
 
     let mut mtext = MText::new();
     mtext.value = "{\\fArial|b1|i0;Bold} plain \\C1;red\\P\\pxqc;Centre 25%%d \\S1/2; {\\H2x;big}"
@@ -417,15 +417,15 @@ fn a_drawing_round_trips_with_semantic_stability() {
     define(
         &mut document,
         "Outer",
-        vec![EntityType::Insert(Insert::new(
+        vec![EntityType::Insert(Box::new(Insert::new(
             "Inner",
             Vector3::new(2.0, 0.0, 0.0),
-        ))],
+        )))],
     );
     let mut insert = Insert::new("Outer", Vector3::new(50.0, 60.0, 0.0));
     insert.rotation = 0.5;
     insert.set_x_scale(2.0);
-    add(&mut document, EntityType::Insert(insert));
+    add(&mut document, EntityType::Insert(Box::new(insert)));
 
     let (first, losses) = Ifccad.write(&document).unwrap();
     assert!(losses.is_empty(), "{losses:?}");

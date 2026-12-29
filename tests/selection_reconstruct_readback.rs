@@ -93,7 +93,7 @@ fn paper_selection_roundtrips(format: &dyn Format) {
                 ]);
                 mline.vertices[0].segments[0].parameters = vec![x / 10.0];
                 let mline = source
-                    .add_entity_to_layout(EntityType::MLine(mline), sheet)
+                    .add_entity_to_layout(EntityType::MLine(Box::new(mline)), sheet)
                     .unwrap();
                 [line, mline]
             })
@@ -276,14 +276,14 @@ fn add_nested_definitions(doc: &mut Document) -> [Handle; 2] {
     add_definition(doc, "Outer");
     add_member(
         doc,
-        EntityType::Insert(Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0))),
+        EntityType::Insert(Box::new(Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0)))),
         "Outer",
     );
     [50.0, 60.0].map(|x| {
-        doc.add_entity(EntityType::Insert(Insert::new(
+        doc.add_entity(EntityType::Insert(Box::new(Insert::new(
             "Outer",
             Vector3::new(x, 10.0, 0.0),
-        )))
+        ))))
         .unwrap()
     })
 }
@@ -301,7 +301,7 @@ fn nested_roots(doc: &mut Document) -> [Handle; 2] {
         Vector3::new(91.0, 2.0, 0.0),
     ]);
     mline.vertices[0].segments[0].parameters = vec![2.5];
-    [EntityType::Line(line), EntityType::MLine(mline)]
+    [EntityType::Line(line), EntityType::MLine(Box::new(mline))]
         .map(|entity| add_member(doc, entity, "Inner"))
 }
 
@@ -594,8 +594,12 @@ fn selection_v1_roundtrips_middle_insert(format: &dyn Format) {
             Vector3::new(91.0, 2.0, 0.0),
         ]);
         mline.vertices[0].segments[0].parameters = vec![2.5];
-        let multiline = source.add_entity(EntityType::MLine(mline.clone())).unwrap();
-        let blocked = source.add_entity(EntityType::MLine(mline)).unwrap();
+        let multiline = source
+            .add_entity(EntityType::MLine(Box::new(mline.clone())))
+            .unwrap();
+        let blocked = source
+            .add_entity(EntityType::MLine(Box::new(mline)))
+            .unwrap();
         let mut request = CaptureRequest::new("stored", vec![root, multiline, blocked]);
         request.external.insert(SelectionRecordKey {
             kind: SelectionRecordKind::Layer,

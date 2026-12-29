@@ -12,21 +12,21 @@ use std::{io::Cursor, path::Path};
 
 pub fn gallery() -> Result<IfccadDocument, Error> {
     let mut document = Document::new();
-    let tolerance = document.add_entity(EntityType::Tolerance(Tolerance::with_text(
+    let tolerance = document.add_entity(EntityType::Tolerance(Box::new(Tolerance::with_text(
         Vector3::new(30., 80., 0.),
         "{\\Fgdt;j}%%v0.1%%vA",
-    )))?;
-    document.add_entity(EntityType::Leader(
+    ))))?;
+    document.add_entity(EntityType::Leader(Box::new(
         Leader::two_point(Vector3::new(0., 100., 0.), Vector3::new(30., 80., 0.))
             .with_creation_type(LeaderCreationType::WithTolerance)
             .with_annotation(tolerance),
-    ))?;
-    document.add_entity(EntityType::Leader(
+    )))?;
+    document.add_entity(EntityType::Leader(Box::new(
         Leader::two_point(Vector3::new(0., 60., 0.), Vector3::new(30., 80., 0.))
             .with_spline_path()
             .with_creation_type(LeaderCreationType::WithTolerance)
             .with_annotation(tolerance),
-    ))?;
+    )))?;
     let mut text = MultiLeader::with_text(
         "MLeader\\PIndependent content",
         Vector3::new(70., 75., 0.),
@@ -67,7 +67,7 @@ pub fn gallery() -> Result<IfccadDocument, Error> {
         AttributeDefinition::new("CODE".into(), "Leader label".into(), "Default".into());
     definition.common.owner_handle = owner;
     definition.height = 2.5;
-    let definition = document.add_entity(EntityType::AttributeDefinition(definition))?;
+    let definition = document.add_entity(EntityType::AttributeDefinition(Box::new(definition)))?;
     let mut block = MultiLeader::new();
     block.set_block_content(owner, Vector3::new(45., 35., 0.));
     block.context.block_content_scale = Vector3::new(-1., 1., 1.);

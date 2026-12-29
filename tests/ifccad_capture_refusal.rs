@@ -25,7 +25,9 @@ fn polyline_with_xdata_converts_natively_and_names_the_application() {
     p.common
         .extended_data
         .add_record(ExtendedDataRecord::new("SURVEY_FEAT"));
-    source.add_entity(EntityType::Polyline2D(p)).unwrap();
+    source
+        .add_entity(EntityType::Polyline2D(Box::new(p)))
+        .unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(matches!(
@@ -40,15 +42,17 @@ fn polyline_with_xdata_converts_natively_and_names_the_application() {
 fn mline_with_a_reactor_is_named_and_the_others_stay_preserved() {
     let mut source = Document::new();
     let kept = source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::ZERO,
             Vector3::new(4.0, 0.0, 0.0),
-        ])))
+        ]))))
         .unwrap();
     let mut refused =
         MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
     refused.common.reactors.push(kept);
-    source.add_entity(EntityType::MLine(refused)).unwrap();
+    source
+        .add_entity(EntityType::MLine(Box::new(refused)))
+        .unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(out.entity_ids.contains_key(&kept));
@@ -63,10 +67,10 @@ fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
     use opencaddocument::objects::{MLineStyle, ObjectType};
     let mut source = Document::new();
     let kept = source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::ZERO,
             Vector3::new(4.0, 0.0, 0.0),
-        ])))
+        ]))))
         .unwrap();
     let dictionary = source.header.acad_mlinestyle_dict_handle;
     let style = source.allocate_handle();
@@ -83,7 +87,9 @@ fn mline_whose_style_has_a_reactor_is_named_and_the_others_stay_preserved() {
         MLine::from_points(&[Vector3::new(0.0, 2.0, 0.0), Vector3::new(4.0, 2.0, 0.0)]);
     refused.style_handle = Some(style);
     refused.style_name = "REACTED".into();
-    source.add_entity(EntityType::MLine(refused)).unwrap();
+    source
+        .add_entity(EntityType::MLine(Box::new(refused)))
+        .unwrap();
 
     let out = Ifccad.export_ifccad(&source).unwrap();
     assert!(out.entity_ids.contains_key(&kept));

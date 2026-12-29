@@ -74,7 +74,10 @@ fn unsupported_family_is_located_error() {
     use opencaddocument::{entities::Insert, EntityType};
     let (source, request) = support::source_with_leaves(vec![(
         "INSERT",
-        EntityType::Insert(Insert::new("unused", opencaddocument::Vector3::ZERO)),
+        EntityType::Insert(Box::new(Insert::new(
+            "unused",
+            opencaddocument::Vector3::ZERO,
+        ))),
     )]);
     let error = DocumentSelection::capture(&source, &request).unwrap_err();
     assert_eq!(error.kind, SelectionErrorKind::UnsupportedContent);
@@ -124,7 +127,10 @@ fn legacy_line_mline_payloads_unchanged() {
         ),
         (
             "MLINE",
-            EntityType::MLine(MLine::from_points(&[Vector3::ZERO, Vector3::UNIT_X])),
+            EntityType::MLine(Box::new(MLine::from_points(&[
+                Vector3::ZERO,
+                Vector3::UNIT_X,
+            ]))),
         ),
     ]);
     let capture = DocumentSelection::capture(&source, &request).unwrap();

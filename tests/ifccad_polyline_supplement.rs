@@ -16,7 +16,9 @@ fn drawing() -> IfccadDocument {
             v
         })
         .collect();
-    source.add_entity(EntityType::Polyline2D(p)).unwrap();
+    source
+        .add_entity(EntityType::Polyline2D(Box::new(p)))
+        .unwrap();
     Ifccad.export_ifccad(&source).unwrap().drawing
 }
 

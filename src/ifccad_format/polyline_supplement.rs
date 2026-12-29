@@ -122,7 +122,10 @@ fn snapshot(
             "baseline disagrees with original production projection",
         ));
     }
-    Ok(Some(Snapshot { original, baseline }))
+    Ok(Some(Snapshot {
+        original: *original,
+        baseline,
+    }))
 }
 fn project(kind: &IfccadEntityKind) -> Result<LwPolyline, Error> {
     match super::entity_in(kind, &Names::default(), &mut Losses::default()) {
@@ -505,6 +508,6 @@ fn apply(
     let mut candidate = document.clone();
     *candidate
         .get_entity_mut(parent)
-        .ok_or_else(|| error("parent disappeared"))? = EntityType::Polyline2D(value);
+        .ok_or_else(|| error("parent disappeared"))? = EntityType::Polyline2D(Box::new(value));
     Ok(candidate)
 }

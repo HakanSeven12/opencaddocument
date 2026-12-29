@@ -447,13 +447,13 @@ fn capture_drop_reopen_preserves_supported_projection() {
             parameters: vec![f64::from_bits(0x7ff8000000000042), -0.0],
             area_fill_parameters: vec![f64::INFINITY],
         }];
-        let high = source.add_entity(EntityType::MLine(ml)).unwrap();
+        let high = source.add_entity(EntityType::MLine(Box::new(ml))).unwrap();
 
         let mut ml = MLine::new();
         ml.common.linetype = "Dash".into();
         ml.common.linetype_handle = Some(Handle::new(u64::MAX));
         ml.style_handle = Some(style);
-        let gap = source.add_entity(EntityType::MLine(ml)).unwrap();
+        let gap = source.add_entity(EntityType::MLine(Box::new(ml))).unwrap();
         let layer = SelectionRecordKey {
             kind: SelectionRecordKind::Layer,
             handle: source.layers.get("0").unwrap().handle,

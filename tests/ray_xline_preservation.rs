@@ -42,10 +42,10 @@ fn legacy_mline_provider_and_owner_versions_stay_unchanged() {
     use opencaddocument::entities::MLine;
     let mut source = Document::new();
     source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::ZERO,
             Vector3::UNIT_X,
-        ])))
+        ]))))
         .unwrap();
     let drawing = Ifccad.export_ifccad(&source).unwrap().drawing;
     let envelope = drawing.preservation.as_ref().unwrap();
@@ -303,13 +303,15 @@ fn nested_block_ray_restore_and_retain_in_their_definition() {
     source.add_entity(EntityType::Line(line)).unwrap();
     let mut nested = Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0));
     nested.common.owner_handle = outer;
-    source.add_entity(EntityType::Insert(nested)).unwrap();
+    source
+        .add_entity(EntityType::Insert(Box::new(nested)))
+        .unwrap();
     for x in [50.0, 60.0] {
         source
-            .add_entity(EntityType::Insert(Insert::new(
+            .add_entity(EntityType::Insert(Box::new(Insert::new(
                 "Outer",
                 Vector3::new(x, 10.0, 0.0),
-            )))
+            ))))
             .unwrap();
     }
 
@@ -486,13 +488,15 @@ fn nested_block_xline_restore_and_retain_in_their_definition() {
     source.add_entity(EntityType::Line(line)).unwrap();
     let mut nested = Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0));
     nested.common.owner_handle = outer;
-    source.add_entity(EntityType::Insert(nested)).unwrap();
+    source
+        .add_entity(EntityType::Insert(Box::new(nested)))
+        .unwrap();
     for x in [50.0, 60.0] {
         source
-            .add_entity(EntityType::Insert(Insert::new(
+            .add_entity(EntityType::Insert(Box::new(Insert::new(
                 "Outer",
                 Vector3::new(x, 10.0, 0.0),
-            )))
+            ))))
             .unwrap();
     }
 
@@ -681,10 +685,10 @@ fn mixed_capture_and_native_policy_remain_distinct() {
     use opencaddocument::entities::{Circle, MLine};
     let mut source = Document::new();
     source
-        .add_entity(EntityType::MLine(MLine::from_points(&[
+        .add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::ZERO,
             Vector3::UNIT_X,
-        ])))
+        ]))))
         .unwrap();
     source
         .add_entity(EntityType::Ray(Ray::new(Vector3::ZERO, Vector3::UNIT_X)))

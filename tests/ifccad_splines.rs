@@ -22,7 +22,7 @@ fn mixed() -> (Document, Spline) {
     spline.fit_points = vec![spline.control_points[0], spline.control_points[2]];
     spline.begin_tangent = Vector3::new(1., 2., 0.);
     source
-        .add_entity(EntityType::Spline(spline.clone()))
+        .add_entity(EntityType::Spline(Box::new(spline.clone())))
         .unwrap();
     (source, spline)
 }
@@ -74,7 +74,9 @@ fn dxf_refuses_a_spline_count_that_would_wrap_the_record_field() {
         .map(|i| Vector3::new(f64::from(i), 1., 0.))
         .collect();
     source
-        .add_entity(EntityType::Spline(Spline::from_fit_points(points)))
+        .add_entity(EntityType::Spline(Box::new(Spline::from_fit_points(
+            points,
+        ))))
         .unwrap();
     let native = Ifccad.export_ifccad(&source).unwrap();
     let mut target = Ifccad.import_ifccad(&native.drawing).unwrap();
@@ -95,7 +97,9 @@ fn closed_fit_only_dwg_diagnoses_a_physically_added_endpoint() {
         Vector3::new(5., 1., 0.),
     ]);
     spline.flags.closed = true;
-    source.add_entity(EntityType::Spline(spline)).unwrap();
+    source
+        .add_entity(EntityType::Spline(Box::new(spline)))
+        .unwrap();
     let native = Ifccad.export_ifccad(&source).unwrap();
     let mut target = Ifccad.import_ifccad(&native.drawing).unwrap();
     target.document.version = DxfVersion::AC1032;
@@ -157,7 +161,7 @@ fn leader_picture_added_to_document_survives_ifcx() {
     let start = Vector3::new(1., 2., 0.);
     let end = Vector3::new(3., 4., 0.);
     let handle = document
-        .add_entity(EntityType::Leader(Leader::two_point(start, end)))
+        .add_entity(EntityType::Leader(Box::new(Leader::two_point(start, end))))
         .unwrap();
     let original = Ifccad.export_ifccad(&document).unwrap();
     let get = |drawing: &ifccad::IfccadDocument| {
@@ -210,7 +214,9 @@ fn compact_weighted_cycle_can_use_an_exact_full_dxf_basis() {
         Vector3::new(-1., 2., -1.),
     ];
     spline.weights = vec![1., 2., 0.75, 1.25];
-    source.add_entity(EntityType::Spline(spline)).unwrap();
+    source
+        .add_entity(EntityType::Spline(Box::new(spline)))
+        .unwrap();
     let native = Ifccad.export_ifccad(&source).unwrap().drawing;
     let mut output = Ifccad.import_ifccad(&native).unwrap();
     output.document.version = DxfVersion::AC1032;
@@ -292,11 +298,11 @@ fn hatch_spline_and_fit_only_source_survive_physical_dwg() {
     use opencaddocument::types::Vector2;
     let mut document = Document::with_version(DxfVersion::AC1032);
     let source = document
-        .add_entity(EntityType::Spline(Spline::from_fit_points(vec![
+        .add_entity(EntityType::Spline(Box::new(Spline::from_fit_points(vec![
             Vector3::ZERO,
             Vector3::new(1., 1., 0.),
             Vector3::new(2., 0., 0.),
-        ])))
+        ]))))
         .unwrap();
     let mut path = BoundaryPath::external();
     path.boundary_handles.push(source);

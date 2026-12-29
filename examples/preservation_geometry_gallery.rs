@@ -48,10 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 Vector3::UNIT_Y,
             )));
         }
-        roots.push(EntityType::MLine(MLine::from_points(&[
+        roots.push(EntityType::MLine(Box::new(MLine::from_points(&[
             Vector3::ZERO,
             Vector3::new(5., 0., 0.),
-        ])));
+        ]))));
         roots.push(EntityType::Line(Line::from_points(
             Vector3::ZERO,
             Vector3::new(10., 10., 0.),
@@ -73,12 +73,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let mut nested = Insert::new("Inner", Vector3::new(4., 5., 0.));
     nested.common.owner_handle = owners[1];
-    source.add_entity(EntityType::Insert(nested))?;
+    source.add_entity(EntityType::Insert(Box::new(nested)))?;
     for x in [50., 60.] {
-        source.add_entity(EntityType::Insert(Insert::new(
+        source.add_entity(EntityType::Insert(Box::new(Insert::new(
             "Outer",
             Vector3::new(x, 10., 0.),
-        )))?;
+        ))))?;
     }
     for (format, name) in [
         (&opencaddocument::Dwg as &dyn Format, "source.dwg"),

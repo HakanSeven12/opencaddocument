@@ -7,10 +7,8 @@ use opencaddocument::{Document, EntityType, Handle, Ifccad, Vector3};
 fn field_drawing(object: bool) -> (Document, Handle, Handle) {
     let mut d = Document::new();
     let host = d
-        .add_entity(EntityType::AttributeDefinition(AttributeDefinition::new(
-            "TITLE".into(),
-            "Title".into(),
-            "old".into(),
+        .add_entity(EntityType::AttributeDefinition(Box::new(
+            AttributeDefinition::new("TITLE".into(), "Title".into(), "old".into()),
         )))
         .unwrap();
     let line = d

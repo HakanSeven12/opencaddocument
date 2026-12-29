@@ -20,9 +20,9 @@ pub fn leaf_cases() -> Vec<(&'static str, EntityType)> {
         ("POINT", EntityType::Point(Point::new())),
         ("CIRCLE", EntityType::Circle(Circle::new())),
         ("ARC", EntityType::Arc(Arc::new())),
-        ("ELLIPSE", EntityType::Ellipse(Ellipse::new())),
+        ("ELLIPSE", EntityType::Ellipse(Box::new(Ellipse::new()))),
         ("LWPOLYLINE", EntityType::LwPolyline(polyline)),
-        ("SPLINE", EntityType::Spline(spline)),
+        ("SPLINE", EntityType::Spline(Box::new(spline))),
         (
             "RAY",
             EntityType::Ray(Ray::new(Vector3::new(2.0, 3.0, 0.0), Vector3::UNIT_X)),

@@ -15,7 +15,9 @@ fn selection(normal: Vector3) -> DocumentSelection {
     ];
     value.vertices[0].id = 17;
     value.vertices[1].id = 23;
-    let h = source.add_entity(EntityType::Polyline2D(value)).unwrap();
+    let h = source
+        .add_entity(EntityType::Polyline2D(Box::new(value)))
+        .unwrap();
     let mut request = CaptureRequest::new("classic", vec![h]);
     request.external.insert(SelectionRecordKey {
         kind: SelectionRecordKind::Layer,
@@ -140,7 +142,9 @@ fn destination_child_identity_collisions_are_protected() {
     let mut v = Vertex2D::new(Vector3::ZERO);
     v.handle = Handle::new(1_000_000);
     existing.vertices = vec![v, Vertex2D::new(Vector3::UNIT_X)];
-    target.add_entity(EntityType::Polyline2D(existing)).unwrap();
+    target
+        .add_entity(EntityType::Polyline2D(Box::new(existing)))
+        .unwrap();
     let out = s
         .reconstruct_available(&target, &request(&s, &target, SelectionPlacement::Identity))
         .unwrap();
@@ -196,7 +200,9 @@ fn exhausted_child_reservation_is_atomic() {
     let mut existing = Polyline2D::new();
     existing.vertices = vec![Vertex2D::new(Vector3::ZERO), Vertex2D::new(Vector3::UNIT_X)];
     existing.vertices[0].handle = Handle::new(u64::MAX - 2);
-    target.add_entity(EntityType::Polyline2D(existing)).unwrap();
+    target
+        .add_entity(EntityType::Polyline2D(Box::new(existing)))
+        .unwrap();
     let before = target.clone();
     assert!(s
         .reconstruct_available(&target, &request(&s, &target, SelectionPlacement::Identity))
@@ -218,7 +224,9 @@ fn blocked_geometry_reserves_nothing_and_identity_keeps_signed_zero() {
         if invalid {
             value.vertices[0].start_width = -1.0;
         }
-        let h = source.add_entity(EntityType::Polyline2D(value)).unwrap();
+        let h = source
+            .add_entity(EntityType::Polyline2D(Box::new(value)))
+            .unwrap();
         let mut req = CaptureRequest::new("bits", vec![h]);
         req.external.insert(SelectionRecordKey {
             kind: SelectionRecordKind::Layer,
@@ -270,7 +278,11 @@ fn mixed_applied_and_blocked_composites_have_disjoint_children() {
         if invalid {
             p.thickness = f64::NAN;
         }
-        roots.push(source.add_entity(EntityType::Polyline2D(p)).unwrap());
+        roots.push(
+            source
+                .add_entity(EntityType::Polyline2D(Box::new(p)))
+                .unwrap(),
+        );
     }
     let mut req = CaptureRequest::new("mixed", roots);
     req.external.insert(SelectionRecordKey {

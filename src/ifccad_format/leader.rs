@@ -154,7 +154,7 @@ pub(super) fn prepare_none_arrow(
     end.common.handle = record.block_end_handle;
     end.common.owner_handle = record.handle;
     document.block_records.add(record)?;
-    document.add_entity(EntityType::Block(start))?;
+    document.add_entity(EntityType::Block(Box::new(start)))?;
     document.add_entity(EntityType::BlockEnd(end))?;
     Ok(())
 }
@@ -370,7 +370,7 @@ pub(super) fn leader_in(
     target.block_offset = world_direction(&value.placement, value.block_offset);
     target.annotation_offset = world_direction(&value.placement, value.annotation_offset);
     target.origin = world_point(&value.placement, value.origin);
-    Ok(EntityType::Leader(target))
+    Ok(EntityType::Leader(Box::new(target)))
 }
 pub(super) fn tolerance_out(
     writer: &mut Writer,
@@ -426,7 +426,7 @@ pub(super) fn tolerance_in(
         .dim_styles
         .get(&target.dimension_style_name)
         .map(|s| s.handle);
-    Ok(EntityType::Tolerance(target))
+    Ok(EntityType::Tolerance(Box::new(target)))
 }
 pub(super) fn link_export(writer: &mut Writer) -> Result<(), Error> {
     let ids = &writer.entity_ids;

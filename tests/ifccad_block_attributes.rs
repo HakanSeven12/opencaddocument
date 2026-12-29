@@ -17,7 +17,7 @@ fn drawing() -> (Document, Handle, Handle) {
     def.common.owner_handle = owner;
     def.flags.verify = true;
     let def = doc
-        .add_entity(EntityType::AttributeDefinition(def))
+        .add_entity(EntityType::AttributeDefinition(Box::new(def)))
         .unwrap();
     let mut value = AttributeEntity::simple("RENAMED", "D-101");
     value.attdef_handle = def;
@@ -30,7 +30,9 @@ fn drawing() -> (Document, Handle, Handle) {
     insert.set_x_scale(-2.);
     insert.set_y_scale(3.);
     insert.attributes.push(value);
-    let ins = doc.add_entity(EntityType::Insert(insert)).unwrap();
+    let ins = doc
+        .add_entity(EntityType::Insert(Box::new(insert)))
+        .unwrap();
     (doc, def, ins)
 }
 

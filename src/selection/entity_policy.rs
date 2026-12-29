@@ -145,7 +145,8 @@ pub(super) fn prepare_leaf(
         if !retained_common(&value.common) {
             return Err("invalid POLYLINE attachment");
         }
-        return super::polyline2d::prepare(value, placement).map(EntityType::Polyline2D);
+        return super::polyline2d::prepare(value, placement)
+            .map(|v| EntityType::Polyline2D(Box::new(v)));
     }
     if !valid_leaf(source) || !retained_common(source.common()) {
         return Err("invalid leaf geometry or attachment");

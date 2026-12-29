@@ -52,11 +52,11 @@ fn mtext_source() -> Document {
 fn derived_ellipse_axes_are_not_quantized() {
     let mut cad = Document::new();
     let major = 1_000_000_000.1234567_f64;
-    cad.add_entity(EntityType::Ellipse(Ellipse::from_center_axes(
+    cad.add_entity(EntityType::Ellipse(Box::new(Ellipse::from_center_axes(
         Vector3::new(0., 0., 0.),
         Vector3::new(major, 0., 0.),
         0.6,
-    )))
+    ))))
     .unwrap();
     let source = native(&cad);
     let IfccadEntityKind::Ellipse {
@@ -81,7 +81,7 @@ fn derived_aligned_text_length_is_not_quantized() {
     t.alignment_point = Some(Vector3::new(12.3456789012345, 9.87654321098765, 0.));
     let delta = t.alignment_point.unwrap() - t.insertion_point;
     let expected = delta.x.hypot(delta.y);
-    cad.add_entity(EntityType::Text(t)).unwrap();
+    cad.add_entity(EntityType::Text(Box::new(t))).unwrap();
     let source = native(&cad);
     let IfccadEntityKind::Text(t) = &source.model.entities[0].as_native().unwrap().kind else {
         panic!()

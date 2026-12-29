@@ -194,7 +194,7 @@ pub(super) fn sources_in(
                 .external_sources
                 .insert((source.id, reference_type), name);
             document.block_records.add(record)?;
-            document.add_entity(EntityType::Block(block))?;
+            document.add_entity(EntityType::Block(Box::new(block)))?;
             document.add_entity(EntityType::BlockEnd(end))?;
         }
         if let Some(guid) = source.source.fingerprint_guid() {
@@ -256,7 +256,7 @@ pub(super) fn insert_in(
         losses.note("XREF scale cannot be represented by CAD INSERT setters");
         return None;
     }
-    Some(EntityType::Insert(insert))
+    Some(EntityType::Insert(Box::new(insert)))
 }
 
 impl Writer<'_> {

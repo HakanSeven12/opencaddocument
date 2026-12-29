@@ -17,7 +17,7 @@ use opencaddocument::{Document, entities::{EntityType, MLine}, selection::{
 
 let selection = {
     let mut source = Document::new();
-    let handle = source.add_entity(EntityType::MLine(MLine::new()))?;
+    let handle = source.add_entity(EntityType::MLine(Box::new(MLine::new())))?;
     let request = CaptureRequest::new("source-drawing-123", vec![handle]);
     DocumentSelection::capture(&source, &request)?.selection
 }; // source has been dropped

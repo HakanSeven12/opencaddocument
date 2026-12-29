@@ -119,7 +119,9 @@ fn add_picture(document: &mut Document, parts: Vec<EntityType>) {
     end.common.handle = record.block_end_handle;
     end.common.owner_handle = record.handle;
     document.block_records.add(record.clone()).unwrap();
-    document.add_entity(EntityType::Block(start)).unwrap();
+    document
+        .add_entity(EntityType::Block(Box::new(start)))
+        .unwrap();
     document.add_entity(EntityType::BlockEnd(end)).unwrap();
     for mut part in parts {
         part.common_mut().owner_handle = record.handle;
@@ -905,7 +907,9 @@ fn an_ordinary_insert_of_a_picture_keeps_its_regular_definition() {
     let (mut document, _) = read(&source());
     add_picture(&mut document, vec![line()]);
     let insert = opencaddocument::entities::Insert::new("*D1", Vector3::new(0., 0., 0.));
-    document.add_entity(EntityType::Insert(insert)).unwrap();
+    document
+        .add_entity(EntityType::Insert(Box::new(insert)))
+        .unwrap();
     let (bytes, losses) = Ifccad.write(&document).unwrap();
     assert!(losses.is_empty(), "{losses:?}");
     let restored = load(&bytes);

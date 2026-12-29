@@ -17,10 +17,10 @@ fn capture(doc: &Document, roots: Vec<Handle>) -> DocumentSelection {
         .selection
 }
 fn mline(doc: &mut Document) -> Handle {
-    doc.add_entity(EntityType::MLine(MLine::from_points(&[
+    doc.add_entity(EntityType::MLine(Box::new(MLine::from_points(&[
         Vector3::ZERO,
         Vector3::new(10.0, 0.0, 0.0),
-    ])))
+    ]))))
     .unwrap()
 }
 fn style_mut(doc: &mut Document) -> &mut MLineStyle {
@@ -110,7 +110,7 @@ fn captures_line_and_mline_from_distinct_paper_layouts() {
     let mut mline = MLine::new();
     mline.common.owner_handle = owners[1];
     let a = doc.add_entity(EntityType::Line(line)).unwrap();
-    let b = doc.add_entity(EntityType::MLine(mline)).unwrap();
+    let b = doc.add_entity(EntityType::MLine(Box::new(mline))).unwrap();
     let selection = capture(&doc, vec![a, b]);
     assert_eq!(
         selection
@@ -153,8 +153,12 @@ fn namespaces_distinguish_equal_source_handles() {
 #[test]
 fn two_mlines_share_one_style_and_resources() {
     let mut doc = Document::new();
-    let a = doc.add_entity(EntityType::MLine(MLine::new())).unwrap();
-    let b = doc.add_entity(EntityType::MLine(MLine::new())).unwrap();
+    let a = doc
+        .add_entity(EntityType::MLine(Box::new(MLine::new())))
+        .unwrap();
+    let b = doc
+        .add_entity(EntityType::MLine(Box::new(MLine::new())))
+        .unwrap();
     let selection = DocumentSelection::capture(&doc, &CaptureRequest::new("a", vec![a, b]))
         .unwrap()
         .selection;
@@ -417,9 +421,9 @@ fn unrelated_unsupported_content_is_not_captured() {
     let mut doc = Document::new();
     let h = line(&mut doc);
     let other = doc
-        .add_entity(EntityType::Unknown(
+        .add_entity(EntityType::Unknown(Box::new(
             opencaddocument::entities::UnknownEntity::new("PRIVATE"),
-        ))
+        )))
         .unwrap();
     doc.get_entity_mut(other)
         .unwrap()

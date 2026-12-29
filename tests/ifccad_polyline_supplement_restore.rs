@@ -16,7 +16,9 @@ fn classic_document() -> Document {
             v
         })
         .collect();
-    source.add_entity(EntityType::Polyline2D(p)).unwrap();
+    source
+        .add_entity(EntityType::Polyline2D(Box::new(p)))
+        .unwrap();
     source
 }
 
@@ -448,13 +450,15 @@ fn two_layouts_and_nested_blocks_retain_blocked_source_and_current_placements() 
     let outer = definition(&mut source, "Outer");
     let mut child = Insert::new("Inner", Vector3::new(4.0, 5.0, 0.0));
     child.common.owner_handle = outer;
-    source.add_entity(EntityType::Insert(child)).unwrap();
+    source
+        .add_entity(EntityType::Insert(Box::new(child)))
+        .unwrap();
     for x in [50.0, 60.0] {
         source
-            .add_entity(EntityType::Insert(Insert::new(
+            .add_entity(EntityType::Insert(Box::new(Insert::new(
                 "Outer",
                 Vector3::new(x, 10.0, 0.0),
-            )))
+            ))))
             .unwrap();
     }
     let owners = [
@@ -1040,7 +1044,10 @@ fn supplements_coexist_with_complete_roots_and_native_xref_state() {
     polyline.common_mut().owner_handle = host.document.header.model_space_block_handle;
     host.document.add_entity(polyline).unwrap();
     for root in [
-        EntityType::MLine(MLine::from_points(&[Vector3::ZERO, Vector3::UNIT_X])),
+        EntityType::MLine(Box::new(MLine::from_points(&[
+            Vector3::ZERO,
+            Vector3::UNIT_X,
+        ]))),
         EntityType::Ray(Ray::new(Vector3::ZERO, Vector3::UNIT_X)),
         EntityType::XLine(XLine::new(Vector3::ZERO, Vector3::UNIT_Y)),
     ] {
@@ -1230,10 +1237,10 @@ fn fresh_native_import_restores_classic_children_beside_other_native_families() 
         ))))
         .unwrap();
     source
-        .add_entity(EntityType::Leader(
+        .add_entity(EntityType::Leader(Box::new(
             Leader::two_point(Vector3::ZERO, Vector3::new(4., 7., 0.))
                 .with_creation_type(LeaderCreationType::NoAnnotation),
-        ))
+        )))
         .unwrap();
     let native = Ifccad.export_ifccad(&source).unwrap().drawing;
     let opened = Ifccad.import_ifccad(&native).expect(
