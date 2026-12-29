@@ -30,7 +30,7 @@ ifccad = ["dep:ifccad", "dep:web-time", "dep:num-rational", "dep:num-traits", "d
 ifcx = ["ifccad"]
 
 [dependencies]
-acadrust = { git = "https://github.com/hakanaktt/acadrust.git", rev = "6da6e0f4df00bebba89f5f0d5044e197e191301a" }
+acadrust = { git = "https://github.com/hakanaktt/acadrust.git", rev = "fdb29fde95d5edff1dc45be849f878864b28cf68" }
 rmp-serde = { version = "=1.3.0", optional = true }
 serde_ignored = { version = "=0.1.14", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
