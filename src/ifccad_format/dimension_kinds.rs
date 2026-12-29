@@ -468,13 +468,32 @@ mod tests {
         assert!(from_cad(&Dimension::Radius(cad), &|v| [v.x, v.y, v.z]).is_none());
     }
 
+    /// Three quarters of a turn round the outside of the rays, there and back.
     #[test]
-    fn unsupported_angular_sector_is_not_silently_replaced_by_minor_angle() {
+    fn reflex_three_point_sector_is_kept() {
         let source = DimensionDefinition::AngularThreePoints {
             vertex: [0.; 3],
             first_point: [1., 0., 0.],
             second_point: [0., 1., 0.],
             traversal: DimensionTraversal::Clockwise,
+            dimension_arc_point: [-5., -5.],
+        };
+        let cad = into_cad(&source, &identity, 0.).unwrap();
+        assert!((cad.measurement() - 270.).abs() < 1e-9);
+        let back = from_cad(&cad, &|v| [v.x, v.y, v.z]).unwrap();
+        let Ok(DimensionMeasurement::Angle(angle)) = evaluate_dimension(&back) else {
+            panic!("not an angle: {back:?}");
+        };
+        assert!((angle - 1.5 * std::f64::consts::PI).abs() < 1e-12);
+    }
+
+    #[test]
+    fn angular_sector_away_from_its_arc_is_not_silently_replaced() {
+        let source = DimensionDefinition::AngularThreePoints {
+            vertex: [0.; 3],
+            first_point: [1., 0., 0.],
+            second_point: [0., 1., 0.],
+            traversal: DimensionTraversal::Counterclockwise,
             dimension_arc_point: [-5., -5.],
         };
         assert!(into_cad(&source, &identity, 0.).is_none());
