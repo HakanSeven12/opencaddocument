@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "acadrust"
 version = "0.7.0"
-source = "git+https://github.com/hakanaktt/acadrust.git?rev=28cb58d314c4b2ebb26321e4a8cddebca7499504#28cb58d314c4b2ebb26321e4a8cddebca7499504"
+source = "git+https://github.com/hakanaktt/acadrust.git?rev=b08b5304d07bfbb142f9c4cf997b8066806a4a6b#b08b5304d07bfbb142f9c4cf997b8066806a4a6b"
 dependencies = [
  "bitflags",
  "byteorder",
